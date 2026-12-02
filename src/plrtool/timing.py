@@ -197,6 +197,52 @@ def _render_histogram(
     print(f"Generated {title} histogram to {BLUE}{output}{RESET}")
 
 
+def _render_duration_over_time(pairs: list, output: str) -> None:
+    """Render average PLR duration over completion time as a line chart.
+
+    Completion times are split into 100 equal-width buckets spanning min..max;
+    each plotted point is the average running duration of the succeeded PLRs
+    completed inside that bucket (empty buckets are skipped). "pairs" holds
+    (completion epoch, running seconds) tuples.
+    """
+    if not pairs:
+        print("Skipped generating duration over time chart because data were missing")
+        return
+    import matplotlib
+    import matplotlib.pyplot as plt
+    from matplotlib import dates as mdates
+
+    matplotlib.use("Agg")
+    x0 = min(ts for ts, _ in pairs)
+    x1 = max(ts for ts, _ in pairs)
+    # Guard against all-identical completion times (zero-width range).
+    width = max((x1 - x0) / 100, 1.0)
+    sums = [0.0] * 100
+    counts = [0] * 100
+    for ts, duration in pairs:
+        idx = min(int((ts - x0) / width), 99)
+        sums[idx] += duration
+        counts[idx] += 1
+    xs = [
+        mdates.date2num(dt.datetime.fromtimestamp(x0 + (i + 0.5) * width, tz=dt.UTC))
+        for i in range(100)
+        if counts[i]
+    ]
+    ys = [sums[i] / counts[i] for i in range(100) if counts[i]]
+    fig = plt.figure(figsize=(12, 5), dpi=100)
+    ax = fig.add_subplot(111)
+    ax.plot(xs, ys, color="#0000FF", marker=".", markersize=4)
+    ax.xaxis.set_major_formatter(mdates.DateFormatter("%m-%d %H:%M"))
+    ax.set_title("PipelineRun duration over time")
+    ax.set_xlabel("completion time")
+    ax.set_ylabel("average duration [s]")
+    ax.grid(True, alpha=0.3)
+    fig.tight_layout()
+    fig.savefig(output)
+    plt.close(fig)
+    print(f"Generated duration over time chart to {BLUE}{output}{RESET}")
+
+
 def run_timing(store: CacheStore, options: TimingOptions) -> int:
     """Timing analysis over cached *succeeded* PLRs (cache only, no cluster)."""
     if options.plr_name is not None:
@@ -242,6 +288,7 @@ def run_timing(store: CacheStore, options: TimingOptions) -> int:
     pending_durations: list[int] = []
     running_durations: list[int] = []
     total_durations: list[int] = []
+    completed_duration_pairs: list[tuple[int, int]] = []
     gantt: _Gantt | None = _Gantt() if options.gantt_chart else None
     details_json: dict | None = {} if options.details_json else None
 
@@ -259,6 +306,8 @@ def run_timing(store: CacheStore, options: TimingOptions) -> int:
         pr_pending = duration_seconds(rec.created, rec.started)
         pr_running = duration_seconds(rec.started, rec.completed)
         pr_total = duration_seconds(rec.created, rec.completed)
+        if pr_completed is not None and pr_running is not None:
+            completed_duration_pairs.append((pr_completed, pr_running))
         for value, bucket in (
             (pr_pending, pending_durations),
             (pr_running, running_durations),
@@ -336,6 +385,9 @@ def run_timing(store: CacheStore, options: TimingOptions) -> int:
             "duration [s]",
             options.duration_histogram,
         )
+
+    if options.duration_over_time:
+        _render_duration_over_time(completed_duration_pairs, options.duration_over_time)
 
     section("Summary", f"{len(plrs)} succeeded PipelineRuns")
     _print_ts_range("creationTimestamp", created_epochs)
@@ -592,6 +644,7 @@ def cmd_timing(args: argparse.Namespace) -> int:
         started_histogram=args.started_at_histogram,
         completed_histogram=args.completed_at_histogram,
         duration_histogram=args.duration_histogram,
+        duration_over_time=args.duration_over_time,
         histogram_buckets=args.histogram_buckets,
         plr_name=args.plr,
     )

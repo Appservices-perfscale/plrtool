@@ -105,6 +105,14 @@ def add_timing_output_args(parser: argparse.ArgumentParser) -> None:
         ),
     )
     parser.add_argument(
+        "--duration-over-time",
+        metavar="PATH",
+        help=(
+            "render average succeeded PLR duration over completion time "
+            "(100 completion-time buckets) to this PNG file"
+        ),
+    )
+    parser.add_argument(
         "--histogram-buckets",
         type=int,
         default=DEFAULT_HISTOGRAM_BUCKETS,

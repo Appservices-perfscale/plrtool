@@ -541,6 +541,57 @@ def test_render_histogram_valid_png(tmp_path):
     assert not skipped.exists()
 
 
+def test_render_duration_over_time_valid_png(tmp_path):
+    from plrtool.timing import _render_duration_over_time
+
+    out = tmp_path / "over-time.png"
+    # Two far-apart clusters: one short, one long duration.
+    pairs = [(1_000_000_000 + 60 * i, 30) for i in range(10)] + [
+        (1_000_000_000 + 3_600 * i, 600) for i in range(10)
+    ]
+    _render_duration_over_time(pairs, str(out))
+    assert out.is_file()
+    assert out.stat().st_size > 0
+    # No data -> no file, just a skip message.
+    skipped = tmp_path / "empty.png"
+    _render_duration_over_time([], str(skipped))
+    assert not skipped.exists()
+
+
+def test_run_timing_duration_over_time(tmp_path, monkeypatch):
+    from datetime import datetime
+
+    captured = {}
+
+    def fake_render(pairs, output):
+        captured["pairs"] = pairs
+
+    monkeypatch.setattr("plrtool.timing._render_duration_over_time", fake_render)
+    store = CacheStore(tmp_path)
+    store.add_plr(
+        raw_plr(
+            "ok-1",
+            created="2026-08-13T10:00:00Z",
+            started="2026-08-13T10:00:10Z",
+            completed="2026-08-13T10:00:40Z",
+        )
+    )
+    # Failed PLR must not feed the chart.
+    store.add_plr(
+        raw_plr(
+            "bad-1",
+            status="False",
+            reason="Failed",
+            started="2026-08-13T10:00:20Z",
+            completed="2026-08-13T10:01:00Z",
+        )
+    )
+    run_timing(store, TimingOptions(duration_over_time="over-time.png"))
+    # One pair: (completion epoch, running seconds) of the succeeded PLR only.
+    expected = int(datetime(2026, 8, 13, 10, 0, 40, tzinfo=UTC).timestamp())
+    assert captured["pairs"] == [(expected, 30)]
+
+
 def test_run_errors_section_headers_with_counts(tmp_path, capsys):
     store = CacheStore(tmp_path)
     store.add_plr(raw_plr("bad-1", status="False", reason="Failed"))

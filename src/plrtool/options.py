@@ -70,5 +70,6 @@ class TimingOptions:
     started_histogram: str | None = None
     completed_histogram: str | None = None
     duration_histogram: str | None = None
+    duration_over_time: str | None = None
     histogram_buckets: int = DEFAULT_HISTOGRAM_BUCKETS
     plr_name: str | None = None
