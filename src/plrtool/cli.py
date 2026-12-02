@@ -87,11 +87,15 @@ def add_timing_output_args(parser: argparse.ArgumentParser) -> None:
             "(implies --details data, no printing needed)"
         ),
     )
-    parser.add_argument(
-        "--start-histogram",
-        metavar="PATH",
-        help="render a histogram of PLR start times (all cached PLRs) to this PNG file",
-    )
+    for flag, help_text in (
+        ("--created-at-histogram", "render a histogram of PLR creation times (all cached PLRs)"),
+        ("--started-at-histogram", "render a histogram of PLR start times (all cached PLRs)"),
+        (
+            "--completed-at-histogram",
+            "render a histogram of PLR completion times (all cached PLRs)",
+        ),
+    ):
+        parser.add_argument(flag, metavar="PATH", help=help_text + " to this PNG file")
     parser.add_argument(
         "--duration-histogram",
         metavar="PATH",

@@ -66,7 +66,9 @@ class TimingOptions:
     summary: str | None = None
     details: bool = False
     details_json: str | None = None
-    start_histogram: str | None = None
+    created_histogram: str | None = None
+    started_histogram: str | None = None
+    completed_histogram: str | None = None
     duration_histogram: str | None = None
     histogram_buckets: int = DEFAULT_HISTOGRAM_BUCKETS
     plr_name: str | None = None

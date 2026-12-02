@@ -513,7 +513,7 @@ def test_run_timing_histograms(tmp_path, monkeypatch):
     run_timing(
         store,
         TimingOptions(
-            start_histogram="starts.png",
+            started_histogram="starts.png",
             duration_histogram="durations.png",
             histogram_buckets=7,
         ),

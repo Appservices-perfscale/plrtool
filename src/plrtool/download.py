@@ -263,7 +263,9 @@ def cmd_download(args: argparse.Namespace) -> int:
                 summary=args.summary,
                 details=args.details,
                 details_json=args.details_json,
-                start_histogram=args.start_histogram,
+                created_histogram=args.created_at_histogram,
+                started_histogram=args.started_at_histogram,
+                completed_histogram=args.completed_at_histogram,
                 duration_histogram=args.duration_histogram,
                 histogram_buckets=args.histogram_buckets,
             )

@@ -5,6 +5,7 @@ from __future__ import annotations
 import argparse
 import datetime as dt
 import json
+from operator import attrgetter
 from pathlib import Path
 
 from .cache import CacheStore
@@ -206,14 +207,22 @@ def run_timing(store: CacheStore, options: TimingOptions) -> int:
         plr_records = [rec]
     else:
         plr_records = list(store.plrs.values())
-    if options.start_histogram:
-        all_started = [rec.started for rec in plr_records if rec.started is not None]
+    # All three timestamp histograms cover every cached PLR (not just the
+    # succeeded ones), mirroring the historical --start-histogram behavior.
+    for path, attr, noun in (
+        (options.created_histogram, "created", "creation"),
+        (options.started_histogram, "started", "start"),
+        (options.completed_histogram, "completed", "completion"),
+    ):
+        if path is None:
+            continue
+        values = [value for value in map(attrgetter(attr), plr_records) if value is not None]
         _render_histogram(
-            all_started,
+            values,
             options.histogram_buckets,
-            "PipelineRun starts",
-            "start time",
-            options.start_histogram,
+            f"PipelineRun {noun}s",
+            f"{noun} time",
+            path,
             datetime_x=True,
         )
     plrs = sorted(
@@ -579,7 +588,9 @@ def cmd_timing(args: argparse.Namespace) -> int:
         summary=args.summary,
         details=args.details,
         details_json=args.details_json,
-        start_histogram=args.start_histogram,
+        created_histogram=args.created_at_histogram,
+        started_histogram=args.started_at_histogram,
+        completed_histogram=args.completed_at_histogram,
         duration_histogram=args.duration_histogram,
         histogram_buckets=args.histogram_buckets,
         plr_name=args.plr,

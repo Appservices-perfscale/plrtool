@@ -36,15 +36,21 @@ def test_cli_subcommand_help_and_defaults():
     histogram_args = parse_cli(
         [
             "timing",
-            "--start-histogram",
+            "--created-at-histogram",
+            "created.png",
+            "--started-at-histogram",
             "starts.png",
+            "--completed-at-histogram",
+            "completed.png",
             "--duration-histogram",
             "durations.png",
             "--histogram-buckets",
             "42",
         ]
     )
-    assert histogram_args.start_histogram == "starts.png"
+    assert histogram_args.created_at_histogram == "created.png"
+    assert histogram_args.started_at_histogram == "starts.png"
+    assert histogram_args.completed_at_histogram == "completed.png"
     assert histogram_args.duration_histogram == "durations.png"
     assert histogram_args.histogram_buckets == 42
     plr_args = parse_cli(["timing", "--plr", "my-plr"])
