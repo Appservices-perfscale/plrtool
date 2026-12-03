@@ -243,7 +243,10 @@ COMMANDS = {
 def main(argv: list[str] | None = None) -> int:
     """Entry point: parse args, set up logging, dispatch to a subcommand."""
     args = build_arg_parser().parse_args(argv)
-    setup_logging(args.log_file, verbose=args.verbose, debug=args.debug)
+    logger = setup_logging(args.log_file, verbose=args.verbose, debug=args.debug)
+    # Run marker for the appended log file; argparse namespace holds no secrets
+    # (paths, flags, selectors, context names, timeouts only).
+    logger.info("plrtool started: subcommand=%s args=%s", args.subcommand, vars(args))
     command = COMMANDS[args.subcommand]
     return command(args)
 
