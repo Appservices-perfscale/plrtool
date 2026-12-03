@@ -28,6 +28,7 @@ from __future__ import annotations
 import logging
 import logging.handlers
 import sys
+import time
 from pathlib import Path
 
 logger = logging.getLogger("plrtool")
@@ -55,6 +56,9 @@ def setup_logging(log_file: str, verbose: bool = False, debug: bool = False) -> 
         log_path, maxBytes=5_000_000, backupCount=3, encoding="utf-8"
     )
     file_handler.setLevel(logging.DEBUG)
-    file_handler.setFormatter(logging.Formatter("%(asctime)s %(levelname)s %(name)s: %(message)s"))
+    # Use UTC for asctime so log timestamps don't shift with the host timezone.
+    file_formatter = logging.Formatter("%(asctime)s %(levelname)s %(name)s: %(message)s")
+    file_formatter.converter = time.gmtime
+    file_handler.setFormatter(file_formatter)
     root.addHandler(file_handler)
     return logger
