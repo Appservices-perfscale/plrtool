@@ -649,3 +649,15 @@ def test_classify_canceled_and_oom(tmp_path, capsys):
     out = capsys.readouterr().out
     assert "was cancelled" in out
     assert "OOMKilled" in out
+
+
+def test_fmt_bucket_width_units():
+    from plrtool.timing import _fmt_bucket_width
+
+    assert _fmt_bucket_width(0) == "0ms"
+    assert _fmt_bucket_width(0.75) == "750ms"
+    assert _fmt_bucket_width(30) == "30s"
+    assert _fmt_bucket_width(90.5) == "1m 30s 500ms"
+    assert _fmt_bucket_width(5400) == "1h 30m"
+    assert _fmt_bucket_width(86400) == "24h"
+    assert _fmt_bucket_width(3661) == "1h 1m 1s"

@@ -165,6 +165,20 @@ class _Gantt:
         print(f"Generated Gantt diagram to {BLUE}{output}{RESET}")
 
 
+def _fmt_bucket_width(seconds: float) -> str:
+    """Format a bucket width in seconds as a compact string, down to milliseconds."""
+    ms = round(seconds * 1000)
+    hours, ms = divmod(ms, 3_600_000)
+    minutes, ms = divmod(ms, 60_000)
+    secs, ms = divmod(ms, 1000)
+    parts = [
+        f"{value}{unit}"
+        for value, unit in ((hours, "h"), (minutes, "m"), (secs, "s"), (ms, "ms"))
+        if value
+    ]
+    return " ".join(parts) or "0ms"
+
+
 def _render_histogram(
     values: list,
     buckets: int,
@@ -187,8 +201,10 @@ def _render_histogram(
     ax.hist(values, bins=buckets, color="#0000FF", edgecolor="black", linewidth=0.3)
     if datetime_x:
         ax.xaxis.set_major_formatter(mdates.DateFormatter("%m-%d %H:%M"))
-    ax.set_title(title)
-    ax.set_xlabel(xlabel)
+        span = (max(values) - min(values)).total_seconds()
+        ax.set_xlabel(f"{xlabel} (bucket width: {_fmt_bucket_width(span / buckets)})")
+    else:
+        ax.set_xlabel(xlabel)
     ax.set_ylabel("count")
     ax.grid(True, axis="y", alpha=0.3)
     fig.tight_layout()
