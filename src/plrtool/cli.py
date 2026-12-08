@@ -113,6 +113,15 @@ def add_timing_output_args(parser: argparse.ArgumentParser) -> None:
         ),
     )
     parser.add_argument(
+        "--concurrency-over-time",
+        metavar="PATH",
+        help=(
+            "render number of concurrently running succeeded PLRs "
+            "(startTime to completionTime) over time (100 buckets spanning "
+            "earliest creation to latest completion) to this PNG file"
+        ),
+    )
+    parser.add_argument(
         "--histogram-buckets",
         type=int,
         default=DEFAULT_HISTOGRAM_BUCKETS,

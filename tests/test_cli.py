@@ -56,6 +56,9 @@ def test_cli_subcommand_help_and_defaults():
     over_time_args = parse_cli(["timing", "--duration-over-time", "over-time.png"])
     assert over_time_args.duration_over_time == "over-time.png"
     assert parse_cli(["timing"]).duration_over_time is None
+    concurrency_args = parse_cli(["timing", "--concurrency-over-time", "concurrency.png"])
+    assert concurrency_args.concurrency_over_time == "concurrency.png"
+    assert parse_cli(["timing"]).concurrency_over_time is None
     plr_args = parse_cli(["timing", "--plr", "my-plr"])
     assert plr_args.plr == "my-plr"
     assert parse_cli(["timing"]).plr is None

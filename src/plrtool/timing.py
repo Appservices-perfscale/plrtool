@@ -259,6 +259,55 @@ def _render_duration_over_time(pairs: list, output: str) -> None:
     print(f"Generated duration over time chart to {BLUE}{output}{RESET}")
 
 
+def _render_concurrency_over_time(
+    intervals: list,
+    x0: int | None,
+    x1: int | None,
+    output: str,
+) -> None:
+    """Render how many PLRs run concurrently over time as a line chart.
+
+    The time axis spans ``x0`` (earliest creation) to ``x1`` (latest
+    completion), split into 100 equal-width buckets. Each plotted point is
+    the number of PLRs running (startTime <= bucket midpoint < completionTime)
+    at the middle of that bucket. "intervals" holds (start epoch,
+    completion epoch) tuples.
+    """
+    if not intervals or x0 is None or x1 is None:
+        print("Skipped generating concurrency over time chart because data were missing")
+        return
+    import bisect
+
+    import matplotlib
+    import matplotlib.pyplot as plt
+    from matplotlib import dates as mdates
+
+    matplotlib.use("Agg")
+    # Guard against all-identical timestamps (zero-width range).
+    width = max((x1 - x0) / 100, 1.0)
+    starts = sorted(start for start, _ in intervals)
+    ends = sorted(end for _, end in intervals)
+    xs = []
+    ys = []
+    for i in range(100):
+        mid = x0 + (i + 0.5) * width
+        running = bisect.bisect_right(starts, mid) - bisect.bisect_left(ends, mid)
+        xs.append(mdates.date2num(dt.datetime.fromtimestamp(mid, tz=dt.UTC)))
+        ys.append(running)
+    fig = plt.figure(figsize=(12, 5), dpi=100)
+    ax = fig.add_subplot(111)
+    ax.plot(xs, ys, color="#0000FF", marker=".", markersize=4)
+    ax.xaxis.set_major_formatter(mdates.DateFormatter("%m-%d %H:%M"))
+    ax.set_title("PipelineRun concurrency over time")
+    ax.set_xlabel("time")
+    ax.set_ylabel("running PipelineRuns")
+    ax.grid(True, alpha=0.3)
+    fig.tight_layout()
+    fig.savefig(output)
+    plt.close(fig)
+    print(f"Generated concurrency over time chart to {BLUE}{output}{RESET}")
+
+
 def run_timing(store: CacheStore, options: TimingOptions) -> int:
     """Timing analysis over cached *succeeded* PLRs (cache only, no cluster)."""
     if options.plr_name is not None:
@@ -305,6 +354,7 @@ def run_timing(store: CacheStore, options: TimingOptions) -> int:
     running_durations: list[int] = []
     total_durations: list[int] = []
     completed_duration_pairs: list[tuple[int, int]] = []
+    running_intervals: list[tuple[int, int]] = []
     gantt: _Gantt | None = _Gantt() if options.gantt_chart else None
     details_json: dict | None = {} if options.details_json else None
 
@@ -324,6 +374,8 @@ def run_timing(store: CacheStore, options: TimingOptions) -> int:
         pr_total = duration_seconds(rec.created, rec.completed)
         if pr_completed is not None and pr_running is not None:
             completed_duration_pairs.append((pr_completed, pr_running))
+        if pr_started is not None and pr_completed is not None:
+            running_intervals.append((pr_started, pr_completed))
         for value, bucket in (
             (pr_pending, pending_durations),
             (pr_running, running_durations),
@@ -404,6 +456,14 @@ def run_timing(store: CacheStore, options: TimingOptions) -> int:
 
     if options.duration_over_time:
         _render_duration_over_time(completed_duration_pairs, options.duration_over_time)
+
+    if options.concurrency_over_time:
+        _render_concurrency_over_time(
+            running_intervals,
+            min(created_epochs) if created_epochs else None,
+            max(completed_epochs) if completed_epochs else None,
+            options.concurrency_over_time,
+        )
 
     section("Summary", f"{len(plrs)} succeeded PipelineRuns")
     _print_ts_range("creationTimestamp", created_epochs)
@@ -661,6 +721,7 @@ def cmd_timing(args: argparse.Namespace) -> int:
         completed_histogram=args.completed_at_histogram,
         duration_histogram=args.duration_histogram,
         duration_over_time=args.duration_over_time,
+        concurrency_over_time=args.concurrency_over_time,
         histogram_buckets=args.histogram_buckets,
         plr_name=args.plr,
     )

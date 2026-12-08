@@ -592,6 +592,68 @@ def test_run_timing_duration_over_time(tmp_path, monkeypatch):
     assert captured["pairs"] == [(expected, 30)]
 
 
+def test_render_concurrency_over_time_valid_png(tmp_path):
+    from plrtool.timing import _render_concurrency_over_time
+
+    out = tmp_path / "concurrency.png"
+    # Two overlapping intervals plus one far-apart short one.
+    base = 1_000_000_000
+    intervals = [
+        (base, base + 3_600),
+        (base + 60, base + 600),
+        (base + 100_000, base + 100_060),
+    ]
+    _render_concurrency_over_time(intervals, base, base + 200_000, str(out))
+    assert out.is_file()
+    assert out.stat().st_size > 0
+    # No data -> no file, just a skip message.
+    skipped = tmp_path / "empty.png"
+    _render_concurrency_over_time([], None, None, str(skipped))
+    assert not skipped.exists()
+
+
+def test_run_timing_concurrency_over_time(tmp_path, monkeypatch):
+    from datetime import datetime
+
+    captured = {}
+
+    def fake_render(intervals, x0, x1, output):
+        captured["intervals"] = intervals
+        captured["x0"] = x0
+        captured["x1"] = x1
+
+    monkeypatch.setattr("plrtool.timing._render_concurrency_over_time", fake_render)
+    store = CacheStore(tmp_path)
+    store.add_plr(
+        raw_plr(
+            "ok-1",
+            created="2026-08-13T10:00:00Z",
+            started="2026-08-13T10:00:10Z",
+            completed="2026-08-13T10:00:40Z",
+        )
+    )
+    # Failed PLR must not feed the chart.
+    store.add_plr(
+        raw_plr(
+            "bad-1",
+            status="False",
+            reason="Failed",
+            created="2026-08-13T09:00:00Z",
+            started="2026-08-13T10:00:20Z",
+            completed="2026-08-13T10:01:00Z",
+        )
+    )
+    run_timing(store, TimingOptions(concurrency_over_time="concurrency.png"))
+    # One interval (started, completed) of the succeeded PLR only, spanned by
+    # its own creation and completion epochs (the failed PLR's are excluded).
+    start = int(datetime(2026, 8, 13, 10, 0, 10, tzinfo=UTC).timestamp())
+    end = int(datetime(2026, 8, 13, 10, 0, 40, tzinfo=UTC).timestamp())
+    created = int(datetime(2026, 8, 13, 10, 0, 0, tzinfo=UTC).timestamp())
+    assert captured["intervals"] == [(start, end)]
+    assert captured["x0"] == created
+    assert captured["x1"] == end
+
+
 def test_run_errors_section_headers_with_counts(tmp_path, capsys):
     store = CacheStore(tmp_path)
     store.add_plr(raw_plr("bad-1", status="False", reason="Failed"))
