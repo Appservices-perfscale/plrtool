@@ -557,13 +557,20 @@ class Cluster:
         raise ClusterError(f"no api_version available for {kind}")
 
     @staticmethod
-    def _list_from(client: Any, kind: str, namespace: str, query: dict | None = None) -> list[dict]:
+    def _list_from(
+        client: Any,
+        kind: str,
+        namespace: str,
+        query: dict | None = None,
+        label_selector: str | None = None,
+    ) -> list[dict]:
         """List all objects of a kind in one namespace, following continue tokens.
 
         Pages through the collection with ``limit`` + ``continue`` so results
         beyond one page (KubeArchive defaults to 100 entries, max 1000) are not
-        silently truncated.  ``query`` holds extra collection filters (only the
-        KubeArchive ones; the live cluster ignores/filters client-side).
+        silently truncated.  ``query`` holds the KubeArchive-only filters;
+        ``label_selector`` (a Kubernetes label selector string) is applied
+        server-side on both backends.
         Raises the last error seen when every api_version candidate failed.
         """
         from kubernetes.client.rest import ApiException
@@ -583,6 +590,8 @@ class Cluster:
                 while True:
                     page_query: dict = dict(query or {})
                     page_query["limit"] = LIST_PAGE_SIZE
+                    if label_selector:
+                        page_query["labelSelector"] = label_selector
                     if token:
                         page_query["continue"] = token
                     if isinstance(client, _KubeArchiveClient):
@@ -592,8 +601,11 @@ class Cluster:
                     else:
                         # kubernetes DynamicClient has no .list method; a GET
                         # without a name lists the collection, and request()
-                        # maps limit/_continue to the standard query params.
+                        # maps limit/_continue/label_selector to the standard
+                        # query params.
                         dyn_query: dict = {"limit": page_query["limit"]}
+                        if label_selector:
+                            dyn_query["label_selector"] = label_selector
                         if token:
                             dyn_query["_continue"] = token
                         response = _to_plain_dict(
@@ -623,17 +635,23 @@ class Cluster:
         raise ClusterError(f"no api_version available for {kind}")
 
     def list_pipelinerun_names(
-        self, namespace: str, since: datetime | None = None, until: datetime | None = None
+        self,
+        namespace: str,
+        since: datetime | None = None,
+        until: datetime | None = None,
+        label_selector: str | None = None,
     ) -> list[str]:
         """PLR names in a namespace, optionally filtered by creationTimestamp.
 
         Queries the live cluster and KubeArchive and unions the results.  A PLR
         matches when ``since < creationTimestamp < until`` (strict bounds,
-        either bound optional).  KubeArchive filters server-side
-        (creationTimestampAfter/Before), the live cluster client-side.
-        Raises ClusterError when every backend failed with a non-404 error and
-        nothing was found; a backend that fails while another returns results
-        only warns (partial data beats no data).
+        either bound optional) and, when ``label_selector`` is given, carries
+        labels matching that Kubernetes label selector string (applied
+        server-side on both backends).  KubeArchive filters creation timestamps
+        server-side (creationTimestampAfter/Before), the live cluster
+        client-side.  Raises ClusterError when every backend failed with a
+        non-404 error and nothing was found; a backend that fails while another
+        returns results only warns (partial data beats no data).
         """
         from kubernetes.client.rest import ApiException
 
@@ -649,7 +667,7 @@ class Cluster:
                 if until is not None:
                     query["creationTimestampBefore"] = fmt_ts(until)
             try:
-                items = self._list_from(client, "pipelinerun", namespace, query)
+                items = self._list_from(client, "pipelinerun", namespace, query, label_selector)
             except ApiException as exc:
                 if exc.status != 404:
                     errors.append(f"{label}: HTTP {exc.status} {exc.reason}")

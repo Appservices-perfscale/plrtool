@@ -19,6 +19,7 @@ make bootstrap          # dev tools + pre-commit hooks (first time)
 uv run plrtool download --namespace NS --plr NAME --cache DIR
 uv run plrtool download --csv targets.csv --cache DIR --details-if-failed
 uv run plrtool download --namespace NS --plr-since 2026-08-01 --plr-until 2026-08-02 --cache DIR
+uv run plrtool download --namespace NS --selector app=load-test --cache DIR
 uv run plrtool wait     --csv targets.csv --timeout 100m --dump-completed
 uv run plrtool delete   --csv targets.csv --timeout 1m
 uv run plrtool timing   --cache DIR --gantt-chart chart.png --summary stats.json
@@ -61,6 +62,19 @@ Both bounds are optional (open-ended). PLRs are discovered by listing from
 the live cluster and KubeArchive (KubeArchive filters server-side, results
 are unioned and deduplicated), so both still-running and already-archived
 PLRs are found. Combinable with `--plr` and `--csv` (union).
+
+### Label-selector download
+
+`--selector` (with `--namespace`) selects every PipelineRun matching a
+Kubernetes label selector, applied server-side on the live cluster and
+KubeArchive:
+
+```bash
+uv run plrtool download --namespace NS --selector 'app=load-test,tier!=canary' --cache DIR
+```
+
+Like the time-range selector, results are unioned and deduplicated with
+the other selectors (`--plr`, `--csv`, `--plr-since`/`--plr-until`).
 
 ### Subcommands
 
@@ -111,7 +125,7 @@ src/plrtool/          Python package (src layout)
   cache.py            on-disk JSON cache + in-memory records
   records.py          manifest -> record dataclasses
   graph.py            Run Graph assembly seam (PLR -> TaskRun -> Pod)
-  targets.py          target selectors (--namespace/--plr, --csv)
+  targets.py          target selectors (--namespace/--plr, --csv, --selector)
   options.py          subcommand option dataclasses
   utils.py            pure helpers (time, stats, normalization)
   constants.py        shared defaults + ANSI colors

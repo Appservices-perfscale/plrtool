@@ -1,4 +1,4 @@
-"""Unit tests for plrtool target resolution (--namespace/--plr, --csv, time range)."""
+"""Unit tests for plrtool target resolution (--namespace/--plr, --csv, time range, label selector)."""
 
 import argparse
 import datetime as dt
@@ -17,8 +17,8 @@ class FakeListCluster:
         self.names = names
         self.calls = []
 
-    def list_pipelinerun_names(self, namespace, since=None, until=None):
-        self.calls.append((namespace, since, until))
+    def list_pipelinerun_names(self, namespace, since=None, until=None, label_selector=None):
+        self.calls.append((namespace, since, until, label_selector))
         return self.names
 
 
@@ -73,11 +73,12 @@ def test_targets_from_time_range(tmp_path):
         Target("ns-1", "plr-1"),
         Target("ns-1", "plr-2"),
     ]
-    namespace, since, until = cluster.calls[0]
+    namespace, since, until, label_selector = cluster.calls[0]
     assert namespace == "ns-1"
     # date-only bound -> midnight UTC
     assert since == dt.datetime(2026, 8, 1, tzinfo=dt.UTC)
     assert until == dt.datetime(2026, 8, 13, tzinfo=dt.UTC)
+    assert label_selector is None
 
 
 def test_time_range_open_ended(tmp_path):
@@ -86,7 +87,7 @@ def test_time_range_open_ended(tmp_path):
         ["download", "--namespace", "ns-1", "--plr-since", "2026-08-01", "--cache", str(tmp_path)]
     )
     assert plrtool.resolve_targets(args, cluster) == [Target("ns-1", "plr-1")]
-    namespace, since, until = cluster.calls[0]
+    namespace, since, until, label_selector = cluster.calls[0]
     assert since == dt.datetime(2026, 8, 1, tzinfo=dt.UTC)
     assert until is None
 
@@ -183,6 +184,79 @@ def test_time_range_empty_result_is_error(tmp_path):
         raise AssertionError("expected PlrtoolError")
     except PlrtoolError as exc:
         assert "no PipelineRuns found" in str(exc)
+
+
+def test_targets_from_label_selector(tmp_path):
+    cluster = FakeListCluster(["plr-1", "plr-2"])
+    args = parse_cli(
+        [
+            "download",
+            "--namespace",
+            "ns-1",
+            "--selector",
+            "app=foo,tier!=db",
+            "--cache",
+            str(tmp_path),
+        ]
+    )
+    assert plrtool.resolve_targets(args, cluster) == [
+        Target("ns-1", "plr-1"),
+        Target("ns-1", "plr-2"),
+    ]
+    assert cluster.calls[0] == ("ns-1", None, None, "app=foo,tier!=db")
+
+
+def test_label_selector_requires_namespace(tmp_path):
+    args = parse_cli(["download", "--selector", "app=foo", "--cache", str(tmp_path)])
+    try:
+        plrtool.resolve_targets(args, FakeListCluster([]))
+        raise AssertionError("expected PlrtoolError")
+    except PlrtoolError as exc:
+        assert "--selector requires --namespace" in str(exc)
+
+
+def test_label_selector_requires_cluster(tmp_path):
+    args = parse_cli(
+        ["download", "--namespace", "ns-1", "--selector", "app=foo", "--cache", str(tmp_path)]
+    )
+    try:
+        plrtool.resolve_targets(args)
+        raise AssertionError("expected PlrtoolError")
+    except PlrtoolError as exc:
+        assert "cluster" in str(exc)
+
+
+def test_label_selector_empty_result_is_error(tmp_path):
+    args = parse_cli(
+        ["download", "--namespace", "ns-1", "--selector", "app=foo", "--cache", str(tmp_path)]
+    )
+    try:
+        plrtool.resolve_targets(args, FakeListCluster([]))
+        raise AssertionError("expected PlrtoolError")
+    except PlrtoolError as exc:
+        assert "no PipelineRuns found" in str(exc)
+        assert "app=foo" in str(exc)
+
+
+def test_label_selector_combines_with_plr(tmp_path):
+    cluster = FakeListCluster(["plr-2"])
+    args = parse_cli(
+        [
+            "download",
+            "--namespace",
+            "ns-1",
+            "--plr",
+            "plr-1",
+            "--selector",
+            "app=foo",
+            "--cache",
+            str(tmp_path),
+        ]
+    )
+    assert plrtool.resolve_targets(args, cluster) == [
+        Target("ns-1", "plr-1"),
+        Target("ns-1", "plr-2"),
+    ]
 
 
 def test_targets_deduplicated_and_required():

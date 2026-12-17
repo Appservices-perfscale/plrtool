@@ -20,6 +20,7 @@ if TYPE_CHECKING:
 
 __all__ = [
     "CsvSelector",
+    "NamespaceLabelSelector",
     "NamespacePlrSelector",
     "Target",
     "TargetSelector",
@@ -172,7 +173,50 @@ class TimeRangeSelector(TargetSelector):
         return [Target(namespace, name) for name in names]
 
 
-SELECTOR_CLASSES: tuple = (NamespacePlrSelector, CsvSelector, TimeRangeSelector)
+class NamespaceLabelSelector(TargetSelector):
+    """--namespace NS --selector SELECTOR: PLRs matching a label selector.
+
+    SELECTOR is a Kubernetes label selector string (e.g. 'app=foo,tier!=db')
+    applied server-side.  Targets are discovered by listing PipelineRuns from
+    the live cluster and KubeArchive, so a Cluster must be passed to
+    resolve_targets().  Combinable with the other selectors: results are
+    unioned and deduplicated.
+    """
+
+    def add_args(self, parser: argparse.ArgumentParser) -> None:
+        parser.add_argument(
+            "--selector",
+            metavar="LABEL_SELECTOR",
+            help=(
+                "Kubernetes label selector (e.g. 'app=foo,tier!=db') to select "
+                "PipelineRuns by (requires --namespace)"
+            ),
+        )
+
+    def collect(self, args: argparse.Namespace, cluster: Cluster | None = None) -> list[Target]:
+        selector = getattr(args, "selector", None)
+        if not selector:
+            return []
+        namespace = getattr(args, "namespace", None)
+        if not namespace:
+            raise PlrtoolError("--selector requires --namespace")
+        if cluster is None:
+            raise PlrtoolError("--selector needs cluster access")
+        names = cluster.list_pipelinerun_names(namespace, label_selector=selector)
+        if not names:
+            raise PlrtoolError(
+                f"no PipelineRuns found in namespace {namespace!r} "
+                f"matching label selector {selector!r}"
+            )
+        return [Target(namespace, name) for name in names]
+
+
+SELECTOR_CLASSES: tuple = (
+    NamespacePlrSelector,
+    CsvSelector,
+    TimeRangeSelector,
+    NamespaceLabelSelector,
+)
 
 
 def get_selectors() -> list[TargetSelector]:
@@ -202,7 +246,7 @@ def resolve_targets(args: argparse.Namespace, cluster: Cluster | None = None) ->
                 targets.append(target)
     if not targets:
         raise PlrtoolError(
-            "no targets given: use --namespace/--plr, a --csv file, "
-            "or --namespace with --plr-since/--plr-until"
+            "no targets given: use --namespace/--plr, a --csv file, --namespace "
+            "with --plr-since/--plr-until, or --namespace with --selector"
         )
     return targets

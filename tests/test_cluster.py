@@ -540,6 +540,27 @@ def test_list_pipelinerun_names_raises_when_all_backends_fail():
         pass
 
 
+def test_list_pipelinerun_names_label_selector_applied_server_side():
+    from plrtool.cluster import _KubeArchiveClient
+
+    cluster = object.__new__(Cluster)
+    cluster.dyn = FakeDynClient(
+        served_versions={"tekton.dev/v1"},
+        list_pages=[{"items": [{"metadata": {"name": "live-1"}}], "metadata": {}}],
+    )
+    api = FakeKaApiClient(pages=[{"items": [{"metadata": {"name": "ka-1"}}], "metadata": {}}])
+    cluster.ka_dyn = _KubeArchiveClient(api)
+    assert cluster.list_pipelinerun_names("ns-1", label_selector="app=foo") == [
+        "live-1",
+        "ka-1",
+    ]
+    # live cluster: label_selector rides along as a query param
+    dyn_list_calls = [call for call in cluster.dyn.calls if call[0] == "list"]
+    assert dyn_list_calls[0][3] == {"limit": 100, "label_selector": "app=foo"}
+    # KubeArchive: labelSelector lands in the URL
+    assert "labelSelector=app%3Dfoo" in api.calls[0][0]
+
+
 def test_delete_pipelinerun_requests_background_propagation():
     dyn = FakeDynClient(served_versions={"tekton.dev/v1"})
     cluster = object.__new__(Cluster)
