@@ -8,11 +8,14 @@ register it in ``SELECTOR_CLASSES``.
 from __future__ import annotations
 
 import argparse
+import time
 from dataclasses import dataclass
 from pathlib import Path
 from typing import TYPE_CHECKING
 
+from .constants import POLL_INTERVAL
 from .exceptions import PlrtoolError
+from .log import logger
 from .utils import parse_iso_datetime
 
 if TYPE_CHECKING:
@@ -28,6 +31,7 @@ __all__ = [
     "add_selector_args",
     "get_selectors",
     "resolve_targets",
+    "resolve_targets_with_retry",
 ]
 # ---------------------------------------------------------------------------
 # 3. Targets: selectable inputs, registry-based for future expansion
@@ -140,12 +144,20 @@ class TimeRangeSelector(TargetSelector):
         parser.add_argument(
             "--plr-since",
             metavar="ISODATE",
-            help="select PLRs created after this ISO datetime (requires --namespace)",
+            help=(
+                "select PLRs created after this ISO datetime (requires --namespace). "
+                "Only PLRs existing when discovery succeeds are processed; PLRs "
+                "appearing later are ignored"
+            ),
         )
         parser.add_argument(
             "--plr-until",
             metavar="ISODATE",
-            help="select PLRs created before this ISO datetime (requires --namespace)",
+            help=(
+                "select PLRs created before this ISO datetime (requires --namespace). "
+                "Only PLRs existing when discovery succeeds are processed; PLRs "
+                "appearing later are ignored"
+            ),
         )
 
     def collect(self, args: argparse.Namespace, cluster: Cluster | None = None) -> list[Target]:
@@ -189,7 +201,8 @@ class NamespaceLabelSelector(TargetSelector):
             metavar="LABEL_SELECTOR",
             help=(
                 "Kubernetes label selector (e.g. 'app=foo,tier!=db') to select "
-                "PipelineRuns by (requires --namespace)"
+                "PipelineRuns by (requires --namespace). Only PLRs existing when "
+                "discovery succeeds are processed; PLRs appearing later are ignored"
             ),
         )
 
@@ -250,3 +263,33 @@ def resolve_targets(args: argparse.Namespace, cluster: Cluster | None = None) ->
             "with --plr-since/--plr-until, or --namespace with --selector"
         )
     return targets
+
+
+def resolve_targets_with_retry(
+    args: argparse.Namespace, cluster: Cluster | None, timeout: float
+) -> list[Target]:
+    """resolve_targets(); keep retrying while selectors match nothing yet.
+
+    Wraps resolve_targets() for the 'wait' and 'download' subcommands: when a
+    listing selector matches no PLR yet, polls again every POLL_INTERVAL until
+    ``timeout`` seconds pass, then re-raises.  Empty-match detection relies on
+    the "no PipelineRuns found" wording of the selectors' PlrtoolError - any
+    other PlrtoolError (bad flags, missing --namespace) re-raises immediately
+    without retrying.  Target set is a snapshot: PLRs appearing after the
+    first successful resolution are not picked up.
+    """
+    deadline = time.monotonic() + timeout
+    first_retry = True
+    while True:
+        try:
+            return resolve_targets(args, cluster)
+        except PlrtoolError as exc:
+            if "no PipelineRuns found" not in str(exc) or time.monotonic() >= deadline:
+                raise
+            if first_retry:
+                logger.info("no PLRs match yet; retrying discovery until timeout")
+                first_retry = False
+            else:
+                logger.debug("still no PLRs matching; retrying discovery")
+            remaining = deadline - time.monotonic()
+            time.sleep(min(POLL_INTERVAL, remaining))

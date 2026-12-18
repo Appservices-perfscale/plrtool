@@ -40,6 +40,7 @@ from .constants import (
     DEFAULT_CACHE_ENV,
     DEFAULT_CONCURRENCY,
     DEFAULT_DELETE_TIMEOUT,
+    DEFAULT_DISCOVERY_TIMEOUT,
     DEFAULT_LOG_DIR,
     DEFAULT_LOG_DIR_ENV,
     DEFAULT_LOG_FILE,
@@ -96,6 +97,7 @@ from .targets import (
     add_selector_args,
     get_selectors,
     resolve_targets,
+    resolve_targets_with_retry,
 )
 from .timing import cmd_timing, run_timing
 from .utils import (
@@ -115,6 +117,7 @@ __all__ = [
     "DEFAULT_CACHE_ENV",
     "DEFAULT_CONCURRENCY",
     "DEFAULT_DELETE_TIMEOUT",
+    "DEFAULT_DISCOVERY_TIMEOUT",
     "DEFAULT_KA_CONF",
     "DEFAULT_KA_CONF_ENV",
     "DEFAULT_LOG_DIR",
@@ -195,6 +198,7 @@ __all__ = [
     "parse_ts_dt",
     "percentile",
     "resolve_targets",
+    "resolve_targets_with_retry",
     "run_delete",
     "run_download",
     "run_errors",

@@ -19,7 +19,7 @@ from .graph import link_plr_taskruns
 from .log import logger
 from .options import DeleteOptions, DownloadOptions, TimingOptions, WaitOptions
 from .records import PLRRecord, parse_plr
-from .targets import Target, resolve_targets
+from .targets import Target, resolve_targets, resolve_targets_with_retry
 from .timing import run_timing
 from .utils import parse_duration
 
@@ -277,7 +277,7 @@ def cmd_download(args: argparse.Namespace) -> int:
         ka_conf=args.ka_conf,
     )
     cluster = Cluster(ka_context=options.ka_context, ka_conf=options.ka_conf)
-    targets = resolve_targets(args, cluster)
+    targets = resolve_targets_with_retry(args, cluster, parse_duration(args.discovery_timeout))
     store = CacheStore(options.cache_dir)
     exit_code = run_download(store, cluster, options, targets)
     if options.with_timing:
@@ -361,7 +361,7 @@ def cmd_wait(args: argparse.Namespace) -> int:
         delete_on_timeout=args.delete_on_timeout,
     )
     cluster = Cluster()
-    targets = resolve_targets(args, cluster)
+    targets = resolve_targets_with_retry(args, cluster, parse_duration(args.discovery_timeout))
     return run_wait(cluster, options, targets)
 
 

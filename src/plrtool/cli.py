@@ -12,6 +12,7 @@ from .constants import (
     DEFAULT_CACHE_ENV,
     DEFAULT_CONCURRENCY,
     DEFAULT_DELETE_TIMEOUT,
+    DEFAULT_DISCOVERY_TIMEOUT,
     DEFAULT_HISTOGRAM_BUCKETS,
     DEFAULT_LOG_FILE,
     DEFAULT_TIMEOUT,
@@ -26,6 +27,7 @@ from .timing import cmd_timing
 __all__ = [
     "add_cache_arg",
     "add_concurrency_arg",
+    "add_discovery_timeout_arg",
     "add_timing_output_args",
     "build_arg_parser",
     "main",
@@ -51,6 +53,18 @@ def add_concurrency_arg(parser: argparse.ArgumentParser) -> None:
         type=int,
         default=DEFAULT_CONCURRENCY,
         help=f"number of parallel PLRs to process (default: {DEFAULT_CONCURRENCY})",
+    )
+
+
+def add_discovery_timeout_arg(parser: argparse.ArgumentParser) -> None:
+    """Add the shared --discovery-timeout flag for selector-based subcommands."""
+    parser.add_argument(
+        "--discovery-timeout",
+        default=DEFAULT_DISCOVERY_TIMEOUT,
+        help=(
+            "how long to retry selector discovery while no PLR matches yet "
+            f"(default: {DEFAULT_DISCOVERY_TIMEOUT})"
+        ),
     )
 
 
@@ -148,6 +162,7 @@ def build_arg_parser() -> argparse.ArgumentParser:
         "download", help="fetch PLR manifests (+details) into the cache"
     )
     add_selector_args(download)
+    add_discovery_timeout_arg(download)
     add_cache_arg(download)
     add_concurrency_arg(download)
     download.add_argument(
@@ -191,6 +206,7 @@ def build_arg_parser() -> argparse.ArgumentParser:
 
     wait = subparsers.add_parser("wait", help="wait for PLR(s) to complete")
     add_selector_args(wait)
+    add_discovery_timeout_arg(wait)
     add_cache_arg(wait)
     add_concurrency_arg(wait)
     wait.add_argument(

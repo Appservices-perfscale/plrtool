@@ -274,3 +274,78 @@ def test_targets_deduplicated_and_required():
         raise AssertionError("expected PlrtoolError")
     except PlrtoolError:
         pass
+
+
+class FakeListClusterScript:
+    """Cluster stand-in returning a scripted sequence of list results."""
+
+    def __init__(self, responses):
+        self.responses = responses
+        self.calls = 0
+
+    def list_pipelinerun_names(self, namespace, since=None, until=None, label_selector=None):
+        i = min(self.calls, len(self.responses) - 1)
+        self.calls += 1
+        return self.responses[i]
+
+
+def test_discovery_retry_until_match(tmp_path, monkeypatch):
+    # empty on first poll, match on second -> helper keeps retrying
+    monkeypatch.setattr(plrtool.targets.time, "sleep", lambda s: None)
+    cluster = FakeListClusterScript([[], ["plr-1"]])
+    args = parse_cli(
+        ["download", "--namespace", "ns-1", "--selector", "app=foo", "--cache", str(tmp_path)]
+    )
+    targets = plrtool.resolve_targets_with_retry(args, cluster, timeout=600.0)
+    assert targets == [Target("ns-1", "plr-1")]
+    assert cluster.calls == 2
+
+
+def test_discovery_retry_times_out(tmp_path, monkeypatch):
+    # never matches -> original 'no PLRs found' error re-raised after deadline
+    monkeypatch.setattr(plrtool.targets.time, "sleep", lambda s: None)
+    cluster = FakeListClusterScript([[]])
+    args = parse_cli(
+        ["download", "--namespace", "ns-1", "--selector", "app=foo", "--cache", str(tmp_path)]
+    )
+    try:
+        plrtool.resolve_targets_with_retry(args, cluster, timeout=0.01)
+        raise AssertionError("expected PlrtoolError")
+    except PlrtoolError as exc:
+        # pins the wording the retry loop couples on (see helper docstring)
+        assert "no PipelineRuns found" in str(exc)
+
+
+def test_discovery_no_retry_on_usage_error(tmp_path, monkeypatch):
+    # flag errors fail fast even with plenty of timeout left
+    sleeps = []
+    monkeypatch.setattr(plrtool.targets.time, "sleep", lambda s: sleeps.append(s))
+    args = parse_cli(["download", "--plr", "plr-1", "--cache", str(tmp_path)])
+    try:
+        plrtool.resolve_targets_with_retry(args, FakeListClusterScript([[]]), timeout=600.0)
+        raise AssertionError("expected PlrtoolError")
+    except PlrtoolError as exc:
+        assert "--plr requires --namespace" in str(exc)
+    assert sleeps == []
+
+
+def test_discovery_no_retry_for_plr_target(tmp_path, monkeypatch):
+    # --plr path never lists -> single resolution, no sleeps
+    sleeps = []
+    monkeypatch.setattr(plrtool.targets.time, "sleep", lambda s: sleeps.append(s))
+    args = parse_cli(
+        ["download", "--namespace", "ns-1", "--plr", "plr-1", "--cache", str(tmp_path)]
+    )
+    targets = plrtool.resolve_targets_with_retry(args, FakeListClusterScript([[]]), timeout=600.0)
+    assert targets == [Target("ns-1", "plr-1")]
+    assert sleeps == []
+
+
+def test_discovery_timeout_flag_defaults(tmp_path):
+    # both subcommands expose the flag with the documented default
+    args = parse_cli(["wait", "--namespace", "ns-1", "--plr", "plr-1", "--cache", str(tmp_path)])
+    assert args.discovery_timeout == plrtool.DEFAULT_DISCOVERY_TIMEOUT
+    args = parse_cli(
+        ["download", "--namespace", "ns-1", "--plr", "plr-1", "--cache", str(tmp_path)]
+    )
+    assert args.discovery_timeout == plrtool.DEFAULT_DISCOVERY_TIMEOUT
