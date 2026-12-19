@@ -39,11 +39,10 @@ __version__ = "0.1.0"
 
 from .cache import CacheStore, strip_managed_fields
 from .cli import build_arg_parser, main
-from .cluster import (
+from .cluster import KIND_API, Cluster
+from .kubearchive import (
     DEFAULT_KA_CONF,
     DEFAULT_KA_CONF_ENV,
-    KIND_API,
-    Cluster,
     ka_host_for_cluster,
     load_ka_conf,
 )

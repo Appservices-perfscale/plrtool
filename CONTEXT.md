@@ -45,3 +45,9 @@ adapter, leverage, locality.*
   creationTimestampAfter/Before filters and archive paging). `Cluster` only
   orchestrates candidate order (live first, KubeArchive fallback) plus
   union/partial-failure handling — no `isinstance` branches on clients.
+- **KubeArchive module** — `kubearchive.py`: single home of KubeArchive
+  endpoint resolution and transport. Interface: `resolve_ka_client`
+  (explicit `--ka-context` → kubectl-ka.conf host → auto-detected
+  kubearchive context) → client or None; implementation owns kubeconfig/
+  ka.conf parsing and the discovery-free `_KubeArchiveClient` HTTP adapter.
+  `Cluster` wires the resolved client into the `ArchiveBackend`.

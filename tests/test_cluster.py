@@ -12,8 +12,11 @@ from plrtool.cluster import (
     ArchiveBackend,
     Cluster,
     LiveBackend,
+)
+from plrtool.kubearchive import (
     _build_ka_client_from_host,
     _ka_conf_host,
+    resolve_ka_client,
 )
 
 
@@ -165,14 +168,14 @@ def test_ka_conf_host_resolution(monkeypatch, tmp_path):
         "    server: https://api.example:6443\n",
         encoding="utf-8",
     )
-    monkeypatch.setattr(plrtool.cluster, "_kubeconfig_paths", lambda: [str(kc)])
+    monkeypatch.setattr(plrtool.kubearchive, "_kubeconfig_paths", lambda: [str(kc)])
     conf = tmp_path / "ka.conf"
     conf.write_text(yaml.safe_dump({"clusters": SAMPLE_KA_CONF}), encoding="utf-8")
     assert _ka_conf_host(str(conf)) == SAMPLE_KA_CONF["kflux-ocp-p01"]["host"]
     # resolution for a cluster not present in the conf -> None
     kc2 = tmp_path / "kubeconfig2"
     kc2.write_text(kc.read_text().replace("kflux-ocp-p01", "other-cluster"), encoding="utf-8")
-    monkeypatch.setattr(plrtool.cluster, "_kubeconfig_paths", lambda: [str(kc2)])
+    monkeypatch.setattr(plrtool.kubearchive, "_kubeconfig_paths", lambda: [str(kc2)])
     assert _ka_conf_host(str(conf)) is None
     # missing conf file -> None
     assert _ka_conf_host(str(tmp_path / "absent.conf")) is None
@@ -181,13 +184,10 @@ def test_ka_conf_host_resolution(monkeypatch, tmp_path):
 def test_resolve_ka_client_warns_when_unconfigured(monkeypatch, caplog):
     # No KA context, no ka.conf entry, no auto-detected context -> None,
     # but a warning with the 'oc ka' fix hint must reach the user.
-    cluster = object.__new__(Cluster)
-    cluster.ka_context = None
-    cluster.ka_conf = None
-    monkeypatch.setattr(plrtool.cluster, "_ka_conf_host", lambda ka_conf=None: None)
-    monkeypatch.setattr(plrtool.cluster, "_find_ka_context", lambda: None)
+    monkeypatch.setattr(plrtool.kubearchive, "_ka_conf_host", lambda ka_conf=None: None)
+    monkeypatch.setattr(plrtool.kubearchive, "_find_ka_context", lambda: None)
     with caplog.at_level(logging.WARNING, logger="plrtool"):
-        assert cluster._resolve_ka_client() is None
+        assert resolve_ka_client(None, None, None) is None
     assert "oc ka" in caplog.text
 
 
@@ -225,7 +225,7 @@ def test_ka_client_does_not_get_host_re_stamped_by_refresh_hook(monkeypatch):
 
 
 def test_ka_client_builds_grouped_and_core_urls():
-    from plrtool.cluster import _KubeArchiveClient
+    from plrtool.kubearchive import _KubeArchiveClient
 
     api = FakeKaApiClient()
     client = _KubeArchiveClient(api)
@@ -250,7 +250,7 @@ def test_ka_client_builds_grouped_and_core_urls():
 
 
 def test_ka_client_logs_url_and_decoding():
-    from plrtool.cluster import _KubeArchiveClient
+    from plrtool.kubearchive import _KubeArchiveClient
 
     api = FakeKaApiClient()
     client = _KubeArchiveClient(api)
@@ -305,7 +305,7 @@ class FakeNewStyleKaApiClient:
 
 def test_ka_client_works_with_new_style_call_api():
     """kubernetes>=37 dropped auth_settings/_preload_content from call_api."""
-    from plrtool.cluster import _KubeArchiveClient
+    from plrtool.kubearchive import _KubeArchiveClient
 
     api = FakeNewStyleKaApiClient(payload=b"line1\nline2\n")
     client = _KubeArchiveClient(api)
@@ -333,7 +333,7 @@ def test_ka_client_works_with_new_style_call_api():
 def test_ka_client_new_style_raises_api_exception_on_404():
     from kubernetes.client.rest import ApiException
 
-    from plrtool.cluster import _KubeArchiveClient
+    from plrtool.kubearchive import _KubeArchiveClient
 
     api = FakeNewStyleKaApiClient(status=404)
     client = _KubeArchiveClient(api)
@@ -345,7 +345,7 @@ def test_ka_client_new_style_raises_api_exception_on_404():
 
 
 def test_ka_client_list_builds_url_with_filters():
-    from plrtool.cluster import _KubeArchiveClient
+    from plrtool.kubearchive import _KubeArchiveClient
 
     api = FakeKaApiClient(pages=[{"items": [], "metadata": {}}])
     client = _KubeArchiveClient(api)
@@ -363,7 +363,7 @@ def test_ka_client_list_builds_url_with_filters():
 
 def test_ka_client_list_wraps_truncated_json():
     """Truncated KubeArchive body (HTTP 200, mid-stream DB error) -> ClusterError."""
-    from plrtool.cluster import _KubeArchiveClient
+    from plrtool.kubearchive import _KubeArchiveClient
 
     api = FakeKaApiClient(raw_pages=[b'{"kind": "List", "items": [{"a": 1}'])
     client = _KubeArchiveClient(api)
@@ -403,7 +403,7 @@ def test_live_get_one_falls_through_to_v1beta1_only():
 
 
 def test_archive_get_one_falls_through_api_versions_on_404():
-    from plrtool.cluster import _KubeArchiveClient
+    from plrtool.kubearchive import _KubeArchiveClient
 
     api = FakeKaApiClient(fail_with=("/apis/tekton.dev/v1/namespaces/ns-1/pipelineruns/plr-1",))
     obj = ArchiveBackend(_KubeArchiveClient(api)).get_one("pipelinerun", "ns-1", "plr-1")
@@ -416,7 +416,7 @@ def test_archive_get_one_falls_through_api_versions_on_404():
 
 
 def test_archive_list_kind_follows_continue_tokens(caplog):
-    from plrtool.cluster import _KubeArchiveClient
+    from plrtool.kubearchive import _KubeArchiveClient
 
     api = FakeKaApiClient(
         pages=[
@@ -441,7 +441,7 @@ def test_archive_list_kind_follows_continue_tokens(caplog):
 def test_archive_list_kind_translates_time_filters():
     import datetime as dt
 
-    from plrtool.cluster import _KubeArchiveClient
+    from plrtool.kubearchive import _KubeArchiveClient
 
     api = FakeKaApiClient(pages=[{"items": [], "metadata": {}}])
     ArchiveBackend(_KubeArchiveClient(api)).list_kind(
@@ -498,7 +498,7 @@ def test_cluster_policy_runs_on_any_backend():
 def test_list_pipelinerun_names_unions_and_filters():
     import datetime as dt
 
-    from plrtool.cluster import _KubeArchiveClient
+    from plrtool.kubearchive import _KubeArchiveClient
 
     cluster = make_cluster(
         make_live(
@@ -573,7 +573,7 @@ def test_list_pipelinerun_names_unions_and_filters():
 
 
 def test_list_pipelinerun_names_label_selector_applied_server_side():
-    from plrtool.cluster import _KubeArchiveClient
+    from plrtool.kubearchive import _KubeArchiveClient
 
     dyn = FakeDynClient(
         served_versions={"tekton.dev/v1"},
@@ -614,7 +614,7 @@ def test_list_pipelinerun_names_raises_when_all_backends_fail():
 def test_get_object_404_debug_mentions_kubearchive_fallback(caplog):
     # A live-backend 404 must say the search continues in KubeArchive,
     # so users do not read it as "object does not exist".
-    from plrtool.cluster import _KubeArchiveClient
+    from plrtool.kubearchive import _KubeArchiveClient
 
     dyn = FakeDynClient(
         served_versions={"tekton.dev/v1", "tekton.dev/v1beta1"},

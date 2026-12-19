@@ -6,7 +6,7 @@ import argparse
 import os
 import sys
 
-from .cluster import DEFAULT_KA_CONF, DEFAULT_KA_CONF_ENV
+from .kubearchive import DEFAULT_KA_CONF, DEFAULT_KA_CONF_ENV
 from .constants import (
     DEFAULT_CACHE,
     DEFAULT_CACHE_ENV,

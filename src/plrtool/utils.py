@@ -1,4 +1,4 @@
-"""Pure utilities: time parsing, percentiles, durations, message normalization.
+"""Pure utilities: time parsing, percentiles, durations, log payload decoding.
 
 No kubernetes/matplotlib deps; the analysis modules build on these.
 """
@@ -9,12 +9,13 @@ import datetime as dt
 import re
 
 from .constants import MISSING, TD_FMT
-from .exceptions import PlrtoolError
+from .exceptions import ClusterError, PlrtoolError
 
 __all__ = [
     "duration_seconds",
     "epoch_of",
     "fmt_ts",
+    "log_text",
     "normalize_message",
     "parse_duration",
     "parse_iso_datetime",
@@ -69,6 +70,30 @@ def duration_seconds(start: dt.datetime | None, end: dt.datetime | None) -> int 
     if start is None or end is None:
         return None
     return round((end - start).total_seconds())
+
+
+def log_text(payload: object) -> str:
+    """Normalize a fetched log payload to text, whatever the client returns.
+
+    Log endpoints are plain text, so no client deserialization is trusted
+    (kubernetes 36.0.x notably returns the body's bytes repr as str from
+    typed log methods).  Payloads may be str, bytes, or a response object
+    exposing ``data`` (urllib3 HTTPResponse / kubernetes RESTResponse).
+    Decoding uses errors="replace" because container logs routinely contain
+    non-UTF-8 bytes.
+    """
+    if isinstance(payload, str):
+        return payload
+    if isinstance(payload, (bytes, bytearray)):
+        return bytes(payload).decode("utf-8", errors="replace")
+    data = getattr(payload, "data", None)
+    if data is None and hasattr(payload, "read"):
+        data = payload.read()
+    if isinstance(data, (bytes, bytearray)):
+        return bytes(data).decode("utf-8", errors="replace")
+    if isinstance(data, str):
+        return data
+    raise ClusterError(f"cannot decode log payload of type {type(payload).__name__}")
 
 
 def percentile(values: list, p: int = 99) -> int | None:
