@@ -94,7 +94,7 @@ from .errors import (
     collect_taskrun_conditions,
     run_errors,
 )
-from .exceptions import ClusterError, PlrtoolError
+from .exceptions import ClusterError, NoTargetsFound, PlrtoolError
 from .graph import link_plr_taskruns, link_run_graph
 from .labelfilter import matches_labels, parse_label_specs
 from .normalize import cmd_normalize, load_manifest, normalize_plr
@@ -169,6 +169,7 @@ __all__ = [
     "DeleteOptions",
     "DownloadOptions",
     "NamespacePlrSelector",
+    "NoTargetsFound",
     "PLRRecord",
     # exceptions
     "PlrtoolError",

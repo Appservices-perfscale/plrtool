@@ -14,3 +14,7 @@ class PlrtoolError(Exception):
 
 class ClusterError(PlrtoolError):
     """Cluster/API access problem that should stop the whole run."""
+
+
+class NoTargetsFound(PlrtoolError):
+    """A listing selector matched no PipelineRuns (retryable by discovery)."""

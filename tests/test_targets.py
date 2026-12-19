@@ -5,7 +5,7 @@ import datetime as dt
 from pathlib import Path
 
 import plrtool
-from plrtool import PlrtoolError, Target
+from plrtool import NoTargetsFound, PlrtoolError, Target
 
 from helpers import parse_cli
 
@@ -182,7 +182,7 @@ def test_time_range_empty_result_is_error(tmp_path):
     try:
         plrtool.resolve_targets(args, FakeListCluster([]))
         raise AssertionError("expected PlrtoolError")
-    except PlrtoolError as exc:
+    except NoTargetsFound as exc:
         assert "no PipelineRuns found" in str(exc)
 
 
@@ -233,7 +233,7 @@ def test_label_selector_empty_result_is_error(tmp_path):
     try:
         plrtool.resolve_targets(args, FakeListCluster([]))
         raise AssertionError("expected PlrtoolError")
-    except PlrtoolError as exc:
+    except NoTargetsFound as exc:
         assert "no PipelineRuns found" in str(exc)
         assert "app=foo" in str(exc)
 
@@ -311,9 +311,8 @@ def test_discovery_retry_times_out(tmp_path, monkeypatch):
     try:
         plrtool.resolve_targets_with_retry(args, cluster, timeout=0.01)
         raise AssertionError("expected PlrtoolError")
-    except PlrtoolError as exc:
-        # pins the wording the retry loop couples on (see helper docstring)
-        assert "no PipelineRuns found" in str(exc)
+    except NoTargetsFound:
+        pass  # typed empty-match signal re-raised after deadline
 
 
 def test_discovery_no_retry_on_usage_error(tmp_path, monkeypatch):
@@ -413,8 +412,8 @@ def test_expect_count_zero_matches_at_timeout_still_fails(tmp_path, monkeypatch)
     try:
         plrtool.resolve_targets_with_retry(args, cluster, timeout=0.01, expect_count=2)
         raise AssertionError("expected PlrtoolError")
-    except PlrtoolError as exc:
-        assert "no PipelineRuns found" in str(exc)
+    except NoTargetsFound:
+        pass
 
 
 def test_expect_count_requires_listing_selector(tmp_path, monkeypatch):

@@ -14,7 +14,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING
 
 from .constants import POLL_INTERVAL
-from .exceptions import PlrtoolError
+from .exceptions import NoTargetsFound, PlrtoolError
 from .log import logger
 from .utils import parse_iso_datetime
 
@@ -184,7 +184,7 @@ class TimeRangeSelector(TargetSelector):
             raise PlrtoolError("--plr-since/--plr-until need cluster access")
         names = cluster.list_pipelinerun_names(namespace, since, until)
         if not names:
-            raise PlrtoolError(
+            raise NoTargetsFound(
                 f"no PipelineRuns found in namespace {namespace!r} "
                 f"created after {since_raw or 'the beginning'} and before {until_raw or 'now'}"
             )
@@ -223,7 +223,7 @@ class NamespaceLabelSelector(TargetSelector):
             raise PlrtoolError("--selector needs cluster access")
         names = cluster.list_pipelinerun_names(namespace, label_selector=selector)
         if not names:
-            raise PlrtoolError(
+            raise NoTargetsFound(
                 f"no PipelineRuns found in namespace {namespace!r} "
                 f"matching label selector {selector!r}"
             )
@@ -281,9 +281,9 @@ def resolve_targets_with_retry(
     until ``timeout`` seconds pass, then re-raises.  With ``expect_count``
     > 0 polling instead continues until at least that many targets match;
     on timeout with fewer it warns and continues with the ones found (zero
-    matches still re-raises).  Empty-match detection relies on the
-    "no PipelineRuns found" wording of the selectors' PlrtoolError - any
-    other PlrtoolError (bad flags, missing --namespace) re-raises
+    matches still re-raises).  Empty matches are signalled by the
+    listing selectors raising ``NoTargetsFound`` - any other
+    ``PlrtoolError`` (bad flags, missing --namespace) re-raises
     immediately without retrying.  Target set is a snapshot: PLRs
     appearing after the last successful resolution are not picked up.
     """
@@ -298,8 +298,8 @@ def resolve_targets_with_retry(
     while True:
         try:
             targets = resolve_targets(args, cluster)
-        except PlrtoolError as exc:
-            if "no PipelineRuns found" not in str(exc) or time.monotonic() >= deadline:
+        except NoTargetsFound:
+            if time.monotonic() >= deadline:
                 raise
             found = 0
         else:
