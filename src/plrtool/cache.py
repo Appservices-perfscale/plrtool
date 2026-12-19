@@ -16,6 +16,7 @@ from pathlib import Path
 import yaml
 
 from .graph import link_run_graph
+from .labelfilter import matches_labels
 from .records import PLRRecord, PodRecord, TaskRunRecord, parse_plr, parse_pod, parse_taskrun
 
 logger = logging.getLogger("plrtool")
@@ -177,17 +178,45 @@ class CacheStore:
             if doc is not None:
                 yield path, doc
 
-    def load(self) -> CacheStore:
-        """Populate in-memory records from the cache directory. Returns self."""
+    def load(self, labels: dict[str, str] | None = None) -> CacheStore:
+        """Populate in-memory records from the cache directory. Returns self.
+
+        With ``labels`` set, only PipelineRuns whose metadata.labels contain
+        every key=value pair are loaded, together with their TaskRuns and
+        Pods; all other cached objects are skipped.
+        """
         self.plrs.clear()
         self.taskruns.clear()
         self.pods.clear()
+        total = 0
         for _path, doc in self._objects("pipelinerun"):
-            self.plrs[doc.get("metadata", {}).get("name") or _path.stem] = parse_plr(doc)
+            record = parse_plr(doc)
+            total += 1
+            if labels is not None and not matches_labels(record.labels, labels):
+                continue
+            self.plrs[doc.get("metadata", {}).get("name") or _path.stem] = record
+        if labels is not None:
+            logger.info("label filter: kept %d of %d cached PipelineRun(s)", len(self.plrs), total)
+        wanted_taskruns = (
+            {name for plr in self.plrs.values() for name in plr.tr_refs}
+            if labels is not None
+            else None
+        )
         for _path, doc in self._objects("taskrun"):
-            self.taskruns[doc.get("metadata", {}).get("name") or _path.stem] = parse_taskrun(doc)
+            name = doc.get("metadata", {}).get("name") or _path.stem
+            if wanted_taskruns is not None and name not in wanted_taskruns:
+                continue
+            self.taskruns[name] = parse_taskrun(doc)
+        wanted_pods = (
+            {tr.pod_name for tr in self.taskruns.values() if tr.pod_name}
+            if labels is not None
+            else None
+        )
         for _path, doc in self._objects("pod"):
-            self.pods[doc.get("metadata", {}).get("name") or _path.stem] = parse_pod(doc)
+            name = doc.get("metadata", {}).get("name") or _path.stem
+            if wanted_pods is not None and name not in wanted_pods:
+                continue
+            self.pods[name] = parse_pod(doc)
         # Assemble the Run Graph (PLR -> TaskRun -> Pod) via the shared seam so
         # offline analysis links exactly like the online collector does.
         link_run_graph(self.plrs, self.taskruns, self.pods)

@@ -13,14 +13,12 @@ from pathlib import Path
 
 from .cache import CacheStore
 from .cluster import Cluster
-from .errors import run_errors
 from .exceptions import ClusterError
 from .graph import link_plr_taskruns
 from .log import logger
-from .options import DeleteOptions, DownloadOptions, TimingOptions, WaitOptions
+from .options import DeleteOptions, DownloadOptions, WaitOptions
 from .records import PLRRecord, parse_plr
 from .targets import Target, resolve_targets, resolve_targets_with_retry
-from .timing import run_timing
 from .utils import parse_duration
 
 __all__ = [
@@ -255,24 +253,6 @@ def cmd_download(args: argparse.Namespace) -> int:
         details_if_failed=args.details_if_failed,
         details_included=args.details_included,
         no_logs=args.no_logs,
-        with_timing=(
-            TimingOptions(
-                gantt_chart=args.gantt_chart,
-                gantt_taskruns=not args.gantt_no_taskruns,
-                gantt_steps=not args.gantt_no_steps,
-                summary=args.summary,
-                details=args.details,
-                details_json=args.details_json,
-                created_histogram=args.created_at_histogram,
-                started_histogram=args.started_at_histogram,
-                completed_histogram=args.completed_at_histogram,
-                duration_histogram=args.duration_histogram,
-                histogram_buckets=args.histogram_buckets,
-            )
-            if args.with_timing
-            else None
-        ),
-        with_errors=args.with_errors,
         ka_context=args.ka_context,
         ka_conf=args.ka_conf,
     )
@@ -281,12 +261,7 @@ def cmd_download(args: argparse.Namespace) -> int:
         args, cluster, parse_duration(args.discovery_timeout), expect_count=args.expect_count
     )
     store = CacheStore(options.cache_dir)
-    exit_code = run_download(store, cluster, options, targets)
-    if options.with_timing:
-        run_timing(store, options.with_timing)
-    if options.with_errors:
-        run_errors(store)
-    return exit_code
+    return run_download(store, cluster, options, targets)
 
 
 def run_wait(cluster: Cluster, options: WaitOptions, targets: list[Target]) -> int:
@@ -316,14 +291,13 @@ def run_wait(cluster: Cluster, options: WaitOptions, targets: list[Target]) -> i
 def _wait_one(
     cluster: Cluster, target: Target, options: WaitOptions, store: CacheStore | None = None
 ) -> bool:
-    """Wait for one PLR to complete; on timeout optionally delete it.
+    """Wait for one PLR to complete.
 
     Returns True when the PLR completed before the timeout.  When ``store`` is
     given the completed manifest is dumped to the cache right away, so
-    ``--dump-completed`` needs no second pass over the targets.  On timeout the
-    failure is logged and, when ``delete_on_timeout`` is set, the PLR is
-    deleted from the live cluster (best-effort, deletion failures only warn).
-    A dump failure only warns and does not fail the wait.
+    ``--dump-completed`` needs no second pass over the targets.  On timeout
+    the failure is logged.  A dump failure only warns and does not fail the
+    wait.
     """
     obj = cluster.wait_completed(target.namespace, target.plr, options.timeout)
     if obj is not None:
@@ -344,12 +318,6 @@ def _wait_one(
         target.plr,
         options.timeout,
     )
-    if options.delete_on_timeout and not cluster.delete_pipelinerun(target.namespace, target.plr):
-        logger.warning(
-            "%s/%s: --delete-on-timeout set but delete failed",
-            target.namespace,
-            target.plr,
-        )
     return False
 
 
@@ -360,7 +328,6 @@ def cmd_wait(args: argparse.Namespace) -> int:
         concurrency=args.concurrency,
         timeout=parse_duration(args.timeout),
         dump_completed=args.dump_completed,
-        delete_on_timeout=args.delete_on_timeout,
     )
     cluster = Cluster()
     targets = resolve_targets_with_retry(

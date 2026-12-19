@@ -19,6 +19,7 @@ def raw_plr(
     skipped=0,
     msg=None,
     managed_fields=True,
+    labels=None,
 ):
     status_dict = {
         "startTime": started,
@@ -33,10 +34,13 @@ def raw_plr(
         status_dict["skippedTasks"] = [
             {"name": f"t{i}", "reason": "PipelineRun was stopping"} for i in range(skipped)
         ]
+    metadata = {"name": name, "namespace": ns, "creationTimestamp": created}
+    if labels:
+        metadata["labels"] = dict(labels)
     raw = {
         "apiVersion": "tekton.dev/v1",
         "kind": "PipelineRun",
-        "metadata": {"name": name, "namespace": ns, "creationTimestamp": created},
+        "metadata": metadata,
         "spec": {},
         "status": status_dict,
     }

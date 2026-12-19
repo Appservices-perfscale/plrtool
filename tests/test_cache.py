@@ -35,6 +35,38 @@ def test_cache_store_load_roundtrip(tmp_path):
     assert plr.taskruns[0].pod is reloaded.pods["pod-1"]
 
 
+def test_cache_store_load_labels_filter_scopes_graph(tmp_path, caplog):
+    """--label filtering keeps matching PLRs plus their TaskRuns/Pods only."""
+    store = CacheStore(tmp_path)
+    store.add_plr(raw_plr("build-1", refs=["build-1-task"], labels={"type": "build"}))
+    store.add_plr(raw_plr("managed-1", refs=["managed-1-task"], labels={"type": "managed"}))
+    store.add_taskrun(raw_taskrun("build-1-task", pod="build-pod"))
+    store.add_taskrun(raw_taskrun("managed-1-task", pod="managed-pod"))
+    store.add_pod(raw_pod("build-pod"))
+    store.add_pod(raw_pod("managed-pod"))
+
+    with caplog.at_level("INFO"):
+        reloaded = CacheStore(tmp_path).load(labels={"type": "build"})
+
+    assert set(reloaded.plrs) == {"build-1"}
+    assert set(reloaded.taskruns) == {"build-1-task"}
+    assert set(reloaded.pods) == {"build-pod"}
+    plr = reloaded.plrs["build-1"]
+    assert plr.labels == {"type": "build"}
+    assert [tr.name for tr in plr.taskruns] == ["build-1-task"]
+    assert plr.taskruns[0].pod is reloaded.pods["build-pod"]
+    assert any("kept 1 of 2" in record.message for record in caplog.records)
+
+
+def test_cache_store_load_labels_filter_no_match(tmp_path):
+    store = CacheStore(tmp_path)
+    store.add_plr(raw_plr("build-1", labels={"type": "build"}))
+    reloaded = CacheStore(tmp_path).load(labels={"type": "test"})
+    assert reloaded.plrs == {}
+    assert reloaded.taskruns == {}
+    assert reloaded.pods == {}
+
+
 def test_cache_store_load_legacy_yaml(tmp_path):
     # Old run directories store {items:[...]} YAML; JSON twin wins when both exist.
     (tmp_path / "collected-pipelinerun-legacy.yaml").write_text(

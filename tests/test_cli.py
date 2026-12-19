@@ -1,13 +1,18 @@
 """Unit tests for CLI argparse wiring and subcommand option dataclasses."""
 
-from pathlib import Path
+import json
 
 import pytest
 
-from helpers import parse_cli
+from helpers import parse_cli, raw_plr
 
 import plrtool
-from plrtool import DownloadOptions, TimingOptions
+from plrtool import (
+    CacheStore,
+    PlrtoolError,
+    cmd_errors,
+    cmd_timing,
+)
 
 
 def test_cli_subcommand_help_and_defaults():
@@ -21,10 +26,6 @@ def test_cli_subcommand_help_and_defaults():
 
     wait_args = parse_cli(["wait", "--namespace", "n", "--plr", "p"])
     assert wait_args.timeout == "100m"
-    assert wait_args.delete_on_timeout is False
-
-    wait_args = parse_cli(["wait", "--namespace", "n", "--plr", "p", "--delete-on-timeout"])
-    assert wait_args.delete_on_timeout is True
 
     timing_args = parse_cli(["timing", "--gantt-chart", "g.png", "--summary", "s.json"])
     assert timing_args.gantt_chart == "g.png"
@@ -66,11 +67,74 @@ def test_cli_subcommand_help_and_defaults():
     assert parse_cli(["timing"]).plr is None
     assert parse_cli(["timing", "--details-json", "d.json"]).details_json == "d.json"
     assert parse_cli(["timing"]).details_json is None
-    # download passthrough: --with-timing accepts the same output flags.
-    dl_args = parse_cli(
-        ["download", "--namespace", "n", "--plr", "p", "--with-timing", "--details-json", "d.json"]
+
+
+def test_cli_download_has_no_analysis_flags():
+    # download no longer embeds timing/errors analysis - run those separately.
+    args = parse_cli(["download", "--namespace", "n", "--plr", "p"])
+    for flag in ("with_timing", "with_errors", "details_json", "summary", "gantt_chart"):
+        assert not hasattr(args, flag)
+    with pytest.raises(SystemExit):
+        parse_cli(["download", "--namespace", "n", "--plr", "p", "--with-timing"])
+    with pytest.raises(SystemExit):
+        parse_cli(["download", "--namespace", "n", "--plr", "p", "--with-errors"])
+
+
+def test_cli_wait_has_no_delete_on_timeout():
+    with pytest.raises(SystemExit):
+        parse_cli(["wait", "--namespace", "n", "--plr", "p", "--delete-on-timeout"])
+
+
+def test_cli_label_filter_flag():
+    # timing/errors accept --label; repeatable, default None; count does not
+    args = parse_cli(["timing", "--label", "app=load-test"])
+    assert args.label == ["app=load-test"]
+    args = parse_cli(["timing", "--label", "a=1", "--label", "b=2"])
+    assert args.label == ["a=1", "b=2"]
+    assert parse_cli(["timing"]).label is None
+    assert parse_cli(["errors", "--label", "a=1"]).label == ["a=1"]
+    assert parse_cli(["errors"]).label is None
+    assert not hasattr(parse_cli(["count"]), "label")
+
+
+def test_cmd_timing_label_filter(tmp_path, capsys):
+    store = CacheStore(tmp_path)
+    store.add_plr(raw_plr("build-1", labels={"type": "build"}))
+    store.add_plr(raw_plr("managed-1", labels={"type": "managed"}))
+    summary = tmp_path / "summary.json"
+    args = parse_cli(
+        [
+            "timing",
+            "--cache",
+            str(tmp_path),
+            "--label",
+            "type=build",
+            "--summary",
+            str(summary),
+        ]
     )
-    assert dl_args.details_json == "d.json"
+    assert cmd_timing(args) == 0
+    document = json.loads(summary.read_text(encoding="utf-8"))
+    assert document["Succeeded"]["total"] == 1  # managed-1 is filtered out
+
+
+def test_cmd_timing_invalid_label_spec(tmp_path):
+    args = parse_cli(["timing", "--cache", str(tmp_path), "--label", "nope"])
+    with pytest.raises(PlrtoolError, match="invalid --label"):
+        cmd_timing(args)
+
+
+def test_cmd_errors_label_filter(tmp_path, capsys):
+    store = CacheStore(tmp_path)
+    store.add_plr(raw_plr("build-1", status="False", reason="Failed", labels={"type": "build"}))
+    store.add_plr(raw_plr("managed-1", status="False", reason="Failed", labels={"type": "managed"}))
+    # without the filter both failed PLRs show up in the conditions histogram
+    assert cmd_errors(parse_cli(["errors", "--cache", str(tmp_path)])) == 0
+    assert "2  False | Failed" in capsys.readouterr().out
+    # with the filter only the matching PLR is analyzed
+    args = parse_cli(["errors", "--cache", str(tmp_path), "--label", "type=managed"])
+    assert cmd_errors(args) == 0
+    assert "1  False | Failed" in capsys.readouterr().out
 
 
 def test_cli_expect_count_flag_defaults():
@@ -105,29 +169,3 @@ def test_cli_delete_defaults_and_override():
     )
     assert args.timeout == "5s"
     assert args.concurrency == 3
-
-
-def test_cli_download_with_timing_builds_options():
-    args = parse_cli(
-        [
-            "download",
-            "--namespace",
-            "n",
-            "--plr",
-            "p",
-            "--with-timing",
-            "--gantt-chart",
-            "g.png",
-        ]
-    )
-    options = DownloadOptions(
-        cache_dir=Path(args.cache),
-        concurrency=args.concurrency,
-        with_timing=(
-            TimingOptions(gantt_chart=args.gantt_chart, summary=args.summary)
-            if args.with_timing
-            else None
-        ),
-    )
-    assert options.with_timing.gantt_chart == "g.png"
-    assert options.with_timing.summary is None

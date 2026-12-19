@@ -23,6 +23,27 @@ def test_parse_plr():
     assert rec.succeeded_message == "Skipped: 2"
 
 
+def test_parse_plr_keeps_labels():
+    rec = parse_plr(
+        raw_plr(
+            "load-test-abc",
+            labels={
+                "tekton.dev/pipeline": "load-test",
+                "pipelines.appstudio.openshift.io/type": "build",
+            },
+        )
+    )
+    assert rec.pipeline == "load-test"
+    assert rec.labels == {
+        "tekton.dev/pipeline": "load-test",
+        "pipelines.appstudio.openshift.io/type": "build",
+    }
+
+
+def test_parse_plr_without_labels_is_empty_dict():
+    assert parse_plr(raw_plr("no-labels")).labels == {}
+
+
 def test_parse_taskrun():
     rec = parse_taskrun(
         raw_taskrun(

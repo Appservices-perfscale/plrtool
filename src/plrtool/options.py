@@ -31,8 +31,6 @@ class DownloadOptions:
     no_logs: bool = False
     retries: int = RETRIES
     retry_sleep: float = RETRY_SLEEP
-    with_timing: TimingOptions | None = None
-    with_errors: bool = False
     ka_context: str | None = None
     ka_conf: str | None = None
 
@@ -53,12 +51,11 @@ class WaitOptions:
     concurrency: int = DEFAULT_CONCURRENCY
     timeout: float = 0.0
     dump_completed: bool = False
-    delete_on_timeout: bool = False
 
 
 @dataclass(frozen=True)
 class TimingOptions:
-    """Options for timing analysis (standalone or --with-timing passthrough)."""
+    """Options for the timing subcommand."""
 
     gantt_chart: str | None = None
     gantt_taskruns: bool = True

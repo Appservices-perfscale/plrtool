@@ -6,20 +6,30 @@ existing internal section boundaries; the public surface below keeps the
 
 Subcommands (see ``plrtool.cli`` / ``plrtool download --help``):
 
+Live cluster (read/write the cluster, may populate the cache):
+
   download --cache DIR (--namespace NS --plr NAME | --csv FILE |
-                     --namespace NS --plr-since ISO [--plr-until ISO])
+                     --namespace NS --plr-since ISO [--plr-until ISO] |
+                     --namespace NS --selector SELECTOR)
            [--concurrency N] [--also-incomplete]
-           [--details-if-failed | --details-included]
-           [--with-timing [--gantt-chart PATH] [--summary FILE]]
-           [--with-errors] [--ka-context NAME] [--ka-conf FILE]
+           [--details-if-failed | --details-included] [--no-logs]
+           [--ka-context NAME] [--ka-conf FILE]
   wait     --cache DIR (--namespace NS --plr NAME | --csv FILE)
            [--concurrency N] [--timeout 100m] [--dump-completed]
-  timing   --cache DIR [--gantt-chart PATH [--gantt-no-taskruns]
-           [--gantt-no-steps]] [--summary FILE]
-  errors   --cache DIR
+  delete   (--namespace NS --plr NAME | --csv FILE)
+           [--concurrency N] [--timeout 1m]
+
+Cache only (offline analysis, no cluster access):
+
+  timing   --cache DIR [--label KEY=VALUE] [--gantt-chart PATH [--gantt-no-taskruns]
+           [--gantt-no-steps]] [--summary FILE] [--plr PLR_NAME]
+  errors   --cache DIR [--label KEY=VALUE]
   count    --cache DIR [--outcome succeeded|failed|running|pending|all]
             (or live targets: --namespace NS with --plr/--csv/--plr-since/
             --plr-until/--selector) - prints a single integer
+
+Utility:
+
   normalize FILE [--params-only]
 
 Concurrency, cache path and log verbosity all have sensible defaults.
@@ -86,6 +96,7 @@ from .errors import (
 )
 from .exceptions import ClusterError, PlrtoolError
 from .graph import link_plr_taskruns, link_run_graph
+from .labelfilter import matches_labels, parse_label_specs
 from .normalize import cmd_normalize, load_manifest, normalize_plr
 from .options import DeleteOptions, DownloadOptions, TimingOptions, WaitOptions
 from .records import (
@@ -203,10 +214,12 @@ __all__ = [
     "load_ka_conf",
     "load_manifest",
     "main",
+    "matches_labels",
     "normalize_message",
     "normalize_plr",
     "parse_duration",
     "parse_iso_datetime",
+    "parse_label_specs",
     "parse_plr",
     "parse_pod",
     "parse_taskrun",

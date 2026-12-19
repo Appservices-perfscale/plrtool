@@ -72,8 +72,14 @@ class NamespacePlrSelector(TargetSelector):
     """--namespace NS --plr NAME: one specific PipelineRun."""
 
     def add_args(self, parser: argparse.ArgumentParser) -> None:
-        parser.add_argument("--namespace", help="tenant namespace of the PipelineRun")
-        parser.add_argument("--plr", help="PipelineRun name")
+        parser.add_argument(
+            "--namespace",
+            help=(
+                "tenant namespace of the PipelineRun (required by --plr, "
+                "--plr-since/--plr-until and --selector)"
+            ),
+        )
+        parser.add_argument("--plr", help="PipelineRun name (requires --namespace)")
 
     def collect(self, args: argparse.Namespace, cluster: Cluster | None = None) -> list[Target]:
         ns, name = getattr(args, "namespace", None), getattr(args, "plr", None)

@@ -15,6 +15,10 @@ make bootstrap          # dev tools + pre-commit hooks (first time)
 
 ## Usage
 
+Commands come in three groups: `download`, `wait` and `delete` operate on the
+live cluster (and may populate the cache); `timing`, `errors` and `count`
+analyze the cache; `normalize` is a utility for diffing manifests.
+
 ```bash
 uv run plrtool download --namespace NS --plr NAME --cache DIR
 uv run plrtool download --csv targets.csv --cache DIR --details-if-failed
@@ -23,9 +27,10 @@ uv run plrtool download --namespace NS --selector app=load-test --cache DIR
 uv run plrtool wait     --namespace NS --selector app=load-test --expect-count 42 --dump-completed
 uv run plrtool wait     --csv targets.csv --timeout 100m --dump-completed
 uv run plrtool delete   --csv targets.csv --timeout 1m
-uv run plrtool timing   --cache DIR --gantt-chart chart.png --summary stats.json
+uv run plrtool timing   --cache DIR --label 'pipelines.appstudio.openshift.io/type=build' --gantt-chart chart.png --summary stats.json
 uv run plrtool timing   --cache DIR --created-at-histogram created.png --started-at-histogram starts.png --completed-at-histogram completed.png --duration-histogram durations.png --histogram-buckets 50
 uv run plrtool errors   --cache DIR
+uv run plrtool errors   --cache DIR --label 'pipelines.appstudio.openshift.io/type=managed'
 uv run plrtool count   --cache DIR --outcome succeeded
 uv run plrtool count   --namespace NS --selector 'app=load-test' --outcome succeeded
 uv run plrtool normalize plr.yaml [--params-only]
@@ -96,6 +101,19 @@ Polling is bounded by `--discovery-timeout`; if it hits with fewer than N
 matches, plrtool warns and continues with the PLRs found so far (with zero
 matches it still fails).
 
+### Label-filtered offline analysis
+
+`timing` and `errors` accept `--label KEY=VALUE` (repeatable, all pairs must
+match) to analyze only the cached PipelineRuns whose `metadata.labels`
+contain the given key=value pair - handy when one cache mixes PLR types:
+
+```bash
+uv run plrtool timing --cache DIR --label 'pipelines.appstudio.openshift.io/type=build' --summary build-stats.json
+uv run plrtool errors --cache DIR --label 'pipelines.appstudio.openshift.io/type=managed'
+```
+
+Matching PLRs keep their TaskRuns and Pods; everything else is skipped.
+
 ### Counting PipelineRuns
 
 `count` prints a single integer to stdout (all logging goes to stderr/the
@@ -117,14 +135,26 @@ fetch each manifest to classify it.
 
 ### Subcommands
 
-| command    | does                                                              |
-|------------|-------------------------------------------------------------------|
+Live cluster (talk to the cluster and KubeArchive, may populate the cache):
+
+| command    | does                                                            |
+------------|-------------------------------------------------------------------|
 | `download` | fetch PLR manifests (+ TaskRun/Pod/container logs) into a cache   |
 | `wait`     | poll PLRs until `status.completionTime` is set (canary first)     |
 | `delete`   | delete PLRs and wait for them to be gone (timeout per PLR)       |
+
+Cache only (offline analysis, no cluster access):
+
+| command    | does                                                              |
+|------------|-------------------------------------------------------------------|
 | `timing`   | aggregate timing stats of cached *succeeded* PLRs (cache only)    |
 | `errors`   | histogram conditions/reasons + classify failures (cache only)     |
 | `count`    | print how many PLRs match an outcome (cache or live cluster)      |
+
+Utility:
+
+| command    | does                                                              |
+|------------|-------------------------------------------------------------------|
 | `normalize`| print PLR manifest with run-specific noise removed (for diffing)  |
 
 ## Cache layout

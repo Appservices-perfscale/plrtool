@@ -30,6 +30,7 @@ __all__ = [
     "add_concurrency_arg",
     "add_discovery_timeout_arg",
     "add_expect_count_arg",
+    "add_label_filter_arg",
     "add_timing_output_args",
     "build_arg_parser",
     "main",
@@ -86,8 +87,21 @@ def add_expect_count_arg(parser: argparse.ArgumentParser) -> None:
     )
 
 
+def add_label_filter_arg(parser: argparse.ArgumentParser) -> None:
+    """Add the shared --label flag (client-side key=value cache filter)."""
+    parser.add_argument(
+        "--label",
+        metavar="KEY=VALUE",
+        action="append",
+        help=(
+            "only load cached PipelineRuns whose metadata.labels contain this "
+            "key=value pair (repeatable, all must match)"
+        ),
+    )
+
+
 def add_timing_output_args(parser: argparse.ArgumentParser) -> None:
-    """Add the --gantt-chart / --summary flags (timing + download passthrough)."""
+    """Add the timing output flags (used by the timing subcommand only)."""
     parser.add_argument(
         "--gantt-chart",
         metavar="PATH",
@@ -200,17 +214,6 @@ def build_arg_parser() -> argparse.ArgumentParser:
         "--no-logs", action="store_true", help="fetch TR/pod manifests but skip container logs"
     )
     download.add_argument(
-        "--with-timing",
-        action="store_true",
-        help="after download, run timing analysis on in-memory data",
-    )
-    add_timing_output_args(download)
-    download.add_argument(
-        "--with-errors",
-        action="store_true",
-        help="after download, run errors analysis on in-memory data",
-    )
-    download.add_argument(
         "--ka-context", default=None, help="kubeconfig context pointing at KubeArchive"
     )
     download.add_argument(
@@ -235,20 +238,19 @@ def build_arg_parser() -> argparse.ArgumentParser:
     wait.add_argument(
         "--dump-completed", action="store_true", help="dump completed PLR manifests into the cache"
     )
-    wait.add_argument(
-        "--delete-on-timeout",
-        action="store_true",
-        help="delete a PLR from the live cluster when it times out",
-    )
 
     timing = subparsers.add_parser(
         "timing", help="analyze cached succeeded PLR timings (cache only)"
     )
     add_cache_arg(timing)
+    add_label_filter_arg(timing)
     timing.add_argument(
         "--plr",
         metavar="PLR_NAME",
-        help="restrict the analysis to a single cached PipelineRun by name",
+        help=(
+            "restrict the analysis to a single PipelineRun by name; the PLR "
+            "must already be in the cache"
+        ),
     )
     add_timing_output_args(timing)
 
@@ -256,8 +258,21 @@ def build_arg_parser() -> argparse.ArgumentParser:
         "errors", help="histogram + classify failures in the cache (cache only)"
     )
     add_cache_arg(errors)
+    add_label_filter_arg(errors)
 
-    count = subparsers.add_parser("count", help="count PLRs by outcome and print a single integer")
+    count = subparsers.add_parser(
+        "count",
+        help="count PLRs by outcome and print a single integer",
+        description=(
+            "Count PLRs matching an outcome and print a single integer. "
+            "Hybrid input: with no selector flags it counts the cache; with "
+            "--namespace/--plr, --csv, --plr-since/--plr-until or --selector "
+            "it resolves live-cluster targets (live cluster + KubeArchive) "
+            "exactly like download/wait, including the retrying discovery "
+            "(--discovery-timeout, --expect-count). 'all' needs no per-PLR "
+            "fetches; other outcomes fetch each manifest to classify it."
+        ),
+    )
     add_cache_arg(count)
     add_selector_args(count)
     add_discovery_timeout_arg(count)

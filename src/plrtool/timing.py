@@ -10,6 +10,7 @@ from pathlib import Path
 
 from .cache import CacheStore
 from .constants import BLUE, RESET, TD_FMT, YELLOW
+from .labelfilter import parse_label_specs
 from .log import logger
 from .options import TimingOptions
 from .records import PLRRecord, PodRecord, TaskRunRecord
@@ -708,7 +709,7 @@ def _write_details_json(path: str, document: dict) -> None:
 
 def cmd_timing(args: argparse.Namespace) -> int:
     """CLI entry for 'timing'."""
-    store = CacheStore(Path(args.cache)).load()
+    store = CacheStore(Path(args.cache)).load(labels=parse_label_specs(args.label))
     options = TimingOptions(
         gantt_chart=args.gantt_chart,
         gantt_taskruns=not args.gantt_no_taskruns,

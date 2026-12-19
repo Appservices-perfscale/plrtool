@@ -10,6 +10,7 @@ from pathlib import Path
 
 from .cache import CacheStore
 from .constants import BLUE, RED, RESET, YELLOW
+from .labelfilter import parse_label_specs
 from .records import PLRRecord, PodRecord, TaskRunRecord
 from .ui import section
 from .utils import MISSING, normalize_message
@@ -235,5 +236,5 @@ def run_errors(store: CacheStore) -> int:
 
 def cmd_errors(args: argparse.Namespace) -> int:
     """CLI entry for 'errors'."""
-    store = CacheStore(Path(args.cache)).load()
+    store = CacheStore(Path(args.cache)).load(labels=parse_label_specs(args.label))
     return run_errors(store)

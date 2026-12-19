@@ -98,6 +98,7 @@ class PLRRecord:
     name: str
     namespace: str = ""
     pipeline: str | None = None
+    labels: dict[str, str] = field(default_factory=dict)
     created: dt.datetime | None = None
     started: dt.datetime | None = None
     finally_start: dt.datetime | None = None
@@ -133,10 +134,12 @@ def parse_plr(raw: dict, namespace: str | None = None) -> PLRRecord:
         for task in status.get("skippedTasks") or []
         if task.get("reason") == "PipelineRun was stopping"
     )
+    meta_labels = meta.get("labels") or {}
     return PLRRecord(
         name=meta.get("name") or "unknown",
         namespace=meta.get("namespace") or namespace or "",
-        pipeline=(meta.get("labels") or {}).get("tekton.dev/pipeline"),
+        pipeline=meta_labels.get("tekton.dev/pipeline"),
+        labels=dict(meta_labels),
         created=parse_ts_dt(meta.get("creationTimestamp")),
         started=parse_ts_dt(status.get("startTime")),
         finally_start=parse_ts_dt(status.get("finallyStartTime")),
