@@ -349,3 +349,131 @@ def test_discovery_timeout_flag_defaults(tmp_path):
         ["download", "--namespace", "ns-1", "--plr", "plr-1", "--cache", str(tmp_path)]
     )
     assert args.discovery_timeout == plrtool.DEFAULT_DISCOVERY_TIMEOUT
+
+
+def test_expect_count_waits_for_all(tmp_path, monkeypatch):
+    # 1 match first, 2 on the next poll -> returns once the count is met
+    monkeypatch.setattr(plrtool.targets.time, "sleep", lambda s: None)
+    cluster = FakeListClusterScript([["plr-1"], ["plr-1", "plr-2"]])
+    args = parse_cli(
+        [
+            "download",
+            "--namespace",
+            "ns-1",
+            "--selector",
+            "app=foo",
+            "--expect-count",
+            "2",
+            "--cache",
+            str(tmp_path),
+        ]
+    )
+    targets = plrtool.resolve_targets_with_retry(args, cluster, timeout=600.0, expect_count=2)
+    assert targets == [Target("ns-1", "plr-1"), Target("ns-1", "plr-2")]
+    assert cluster.calls == 2
+
+
+def test_expect_count_timeout_continues_with_found(tmp_path, monkeypatch):
+    # 1 of 2 at deadline -> warns and continues with the one found
+    monkeypatch.setattr(plrtool.targets.time, "sleep", lambda s: None)
+    cluster = FakeListClusterScript([["plr-1"]])
+    args = parse_cli(
+        [
+            "download",
+            "--namespace",
+            "ns-1",
+            "--selector",
+            "app=foo",
+            "--expect-count",
+            "2",
+            "--cache",
+            str(tmp_path),
+        ]
+    )
+    targets = plrtool.resolve_targets_with_retry(args, cluster, timeout=0.01, expect_count=2)
+    assert targets == [Target("ns-1", "plr-1")]
+
+
+def test_expect_count_zero_matches_at_timeout_still_fails(tmp_path, monkeypatch):
+    monkeypatch.setattr(plrtool.targets.time, "sleep", lambda s: None)
+    cluster = FakeListClusterScript([[]])
+    args = parse_cli(
+        [
+            "download",
+            "--namespace",
+            "ns-1",
+            "--selector",
+            "app=foo",
+            "--expect-count",
+            "2",
+            "--cache",
+            str(tmp_path),
+        ]
+    )
+    try:
+        plrtool.resolve_targets_with_retry(args, cluster, timeout=0.01, expect_count=2)
+        raise AssertionError("expected PlrtoolError")
+    except PlrtoolError as exc:
+        assert "no PipelineRuns found" in str(exc)
+
+
+def test_expect_count_requires_listing_selector(tmp_path, monkeypatch):
+    # --plr-only targets are static: nothing to poll for, fail fast
+    sleeps = []
+    monkeypatch.setattr(plrtool.targets.time, "sleep", lambda s: sleeps.append(s))
+    args = parse_cli(
+        [
+            "download",
+            "--namespace",
+            "ns-1",
+            "--plr",
+            "plr-1",
+            "--expect-count",
+            "2",
+            "--cache",
+            str(tmp_path),
+        ]
+    )
+    try:
+        plrtool.resolve_targets_with_retry(
+            args, FakeListClusterScript([[]]), timeout=600.0, expect_count=2
+        )
+        raise AssertionError("expected PlrtoolError")
+    except PlrtoolError as exc:
+        assert "--expect-count requires" in str(exc)
+    assert sleeps == []
+
+
+def test_expect_count_rejects_negative(tmp_path):
+    args = parse_cli(
+        [
+            "download",
+            "--namespace",
+            "ns-1",
+            "--selector",
+            "app=foo",
+            "--expect-count",
+            "-1",
+            "--cache",
+            str(tmp_path),
+        ]
+    )
+    try:
+        plrtool.resolve_targets_with_retry(
+            args, FakeListClusterScript([[]]), timeout=600.0, expect_count=-1
+        )
+        raise AssertionError("expected PlrtoolError")
+    except PlrtoolError as exc:
+        assert "--expect-count must not be negative" in str(exc)
+
+
+def test_expect_count_omitted_keeps_first_match(tmp_path, monkeypatch):
+    # default 0: first successful resolution returns immediately
+    monkeypatch.setattr(plrtool.targets.time, "sleep", lambda s: None)
+    cluster = FakeListClusterScript([["plr-1", "plr-2"]])
+    args = parse_cli(
+        ["download", "--namespace", "ns-1", "--selector", "app=foo", "--cache", str(tmp_path)]
+    )
+    targets = plrtool.resolve_targets_with_retry(args, cluster, timeout=600.0, expect_count=0)
+    assert targets == [Target("ns-1", "plr-1"), Target("ns-1", "plr-2")]
+    assert cluster.calls == 1

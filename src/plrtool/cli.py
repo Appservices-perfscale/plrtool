@@ -29,6 +29,7 @@ __all__ = [
     "add_cache_arg",
     "add_concurrency_arg",
     "add_discovery_timeout_arg",
+    "add_expect_count_arg",
     "add_timing_output_args",
     "build_arg_parser",
     "main",
@@ -63,8 +64,24 @@ def add_discovery_timeout_arg(parser: argparse.ArgumentParser) -> None:
         "--discovery-timeout",
         default=DEFAULT_DISCOVERY_TIMEOUT,
         help=(
-            "how long to retry selector discovery while no PLR matches yet "
+            "how long to retry selector discovery while no PLRs match yet "
             f"(default: {DEFAULT_DISCOVERY_TIMEOUT})"
+        ),
+    )
+
+
+def add_expect_count_arg(parser: argparse.ArgumentParser) -> None:
+    """Add the shared --expect-count flag for selector-based subcommands."""
+    parser.add_argument(
+        "--expect-count",
+        type=int,
+        default=0,
+        metavar="N",
+        help=(
+            "keep polling selector discovery until at least N PLRs match, then "
+            "process all of them (requires --selector or --plr-since; default 0 "
+            "= first match wins; on --discovery-timeout with fewer than N, warns "
+            "and continues with the ones found)"
         ),
     )
 
@@ -164,6 +181,7 @@ def build_arg_parser() -> argparse.ArgumentParser:
     )
     add_selector_args(download)
     add_discovery_timeout_arg(download)
+    add_expect_count_arg(download)
     add_cache_arg(download)
     add_concurrency_arg(download)
     download.add_argument(
@@ -208,6 +226,7 @@ def build_arg_parser() -> argparse.ArgumentParser:
     wait = subparsers.add_parser("wait", help="wait for PLR(s) to complete")
     add_selector_args(wait)
     add_discovery_timeout_arg(wait)
+    add_expect_count_arg(wait)
     add_cache_arg(wait)
     add_concurrency_arg(wait)
     wait.add_argument(
@@ -242,6 +261,7 @@ def build_arg_parser() -> argparse.ArgumentParser:
     add_cache_arg(count)
     add_selector_args(count)
     add_discovery_timeout_arg(count)
+    add_expect_count_arg(count)
     count.add_argument(
         "--outcome",
         choices=OUTCOMES,

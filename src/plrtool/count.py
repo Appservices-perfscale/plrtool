@@ -3,7 +3,8 @@
 Cache mode (no selector flags) counts cached PLR manifests; live mode (any of
 ``--namespace``/``--plr``/``--csv``/``--plr-since``/``--plr-until``/
 ``--selector``) resolves targets exactly like ``download``/``wait`` (including
-the retry-until-first-match discovery) and fetches each manifest to classify
+the retrying discovery, ``--expect-count N`` to wait for a whole batch) and
+fetches each manifest to classify
 it.  Either way a single integer is printed to stdout, so shell one-liners can
 consume it directly; all logging goes to stderr/the log file.
 """
@@ -107,5 +108,7 @@ def cmd_count(args: argparse.Namespace) -> int:
         store = CacheStore(Path(args.cache)).load()
         return run_count_cache(store, args.outcome)
     cluster = Cluster(ka_context=args.ka_context, ka_conf=args.ka_conf)
-    targets = resolve_targets_with_retry(args, cluster, parse_duration(args.discovery_timeout))
+    targets = resolve_targets_with_retry(
+        args, cluster, parse_duration(args.discovery_timeout), expect_count=args.expect_count
+    )
     return run_count_live(cluster, targets, args.outcome)

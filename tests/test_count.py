@@ -135,6 +135,31 @@ def test_cmd_count_live_mode_with_plr(tmp_path, monkeypatch, capsys):
     assert capsys.readouterr().out == "1\n"
 
 
+def test_cmd_count_live_mode_with_expect_count(tmp_path, monkeypatch, capsys):
+    class ListStub(StubCluster):
+        def list_pipelinerun_names(self, namespace, since=None, until=None, label_selector=None):
+            return ["ok-1", "bad-1"]
+
+    stub = ListStub()
+    monkeypatch.setattr(plrtool.count, "Cluster", lambda **kwargs: stub)
+    monkeypatch.setattr(plrtool.targets.time, "sleep", lambda s: None)
+    args = parse_cli(
+        [
+            "count",
+            "--namespace",
+            "ns-1",
+            "--selector",
+            "app=foo",
+            "--expect-count",
+            "2",
+            "--outcome",
+            "all",
+        ]
+    )
+    assert cmd_count(args) == 0
+    assert capsys.readouterr().out == "2\n"
+
+
 def test_cmd_count_default_outcome_is_all(tmp_path, capsys):
     store = CacheStore(tmp_path)
     store.add_plr(raw_plr("ok-1"))

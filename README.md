@@ -20,6 +20,7 @@ uv run plrtool download --namespace NS --plr NAME --cache DIR
 uv run plrtool download --csv targets.csv --cache DIR --details-if-failed
 uv run plrtool download --namespace NS --plr-since 2026-08-01 --plr-until 2026-08-02 --cache DIR
 uv run plrtool download --namespace NS --selector app=load-test --cache DIR
+uv run plrtool wait     --namespace NS --selector app=load-test --expect-count 42 --dump-completed
 uv run plrtool wait     --csv targets.csv --timeout 100m --dump-completed
 uv run plrtool delete   --csv targets.csv --timeout 1m
 uv run plrtool timing   --cache DIR --gantt-chart chart.png --summary stats.json
@@ -78,6 +79,23 @@ uv run plrtool download --namespace NS --selector 'app=load-test,tier!=canary' -
 Like the time-range selector, results are unioned and deduplicated with
 the other selectors (`--plr`, `--csv`, `--plr-since`/`--plr-until`).
 
+### Waiting for a whole batch
+
+`wait`, `download` and `count` retry selector discovery until the **first**
+PLR matches.  When a batch trickles in (e.g. one test PLR per Snapshot,
+spread over minutes in a 100-namespace run), `--expect-count N` makes
+discovery keep polling until at least N PLRs match, then processes all of
+them:
+
+```bash
+uv run plrtool wait --namespace NS --selector 'app=load-test' --expect-count 42 --dump-completed
+```
+
+`--expect-count 0` (the default) keeps the first-match-wins behavior.
+Polling is bounded by `--discovery-timeout`; if it hits with fewer than N
+matches, plrtool warns and continues with the PLRs found so far (with zero
+matches it still fails).
+
 ### Counting PipelineRuns
 
 `count` prints a single integer to stdout (all logging goes to stderr/the
@@ -93,8 +111,9 @@ Outcomes: `succeeded` (Succeeded=True condition), `failed` (Succeeded=False),
 (total, the default). Without selector flags it counts the cache; with
 `--namespace`/`--plr`, `--csv`, `--plr-since`/`--plr-until` or `--selector` it
 resolves live-cluster targets (live cluster + KubeArchive) exactly like
-`download`/`wait`, including the retry-until-first-match discovery. `all`
-needs no per-PLR fetches; other outcomes fetch each manifest to classify it.
+`download`/`wait`, including the retrying selector discovery (`--expect-count`
+to wait for a whole batch). `all` needs no per-PLR fetches; other outcomes
+fetch each manifest to classify it.
 
 ### Subcommands
 

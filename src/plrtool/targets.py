@@ -266,30 +266,58 @@ def resolve_targets(args: argparse.Namespace, cluster: Cluster | None = None) ->
 
 
 def resolve_targets_with_retry(
-    args: argparse.Namespace, cluster: Cluster | None, timeout: float
+    args: argparse.Namespace, cluster: Cluster | None, timeout: float, expect_count: int = 0
 ) -> list[Target]:
-    """resolve_targets(); keep retrying while selectors match nothing yet.
+    """resolve_targets(); keep retrying until enough targets are discovered.
 
-    Wraps resolve_targets() for the 'wait' and 'download' subcommands: when a
-    listing selector matches no PLR yet, polls again every POLL_INTERVAL until
-    ``timeout`` seconds pass, then re-raises.  Empty-match detection relies on
-    the "no PipelineRuns found" wording of the selectors' PlrtoolError - any
-    other PlrtoolError (bad flags, missing --namespace) re-raises immediately
-    without retrying.  Target set is a snapshot: PLRs appearing after the
-    first successful resolution are not picked up.
+    Wraps resolve_targets() for the selector-based subcommands: when a
+    listing selector matches no PLR yet, polls again every POLL_INTERVAL
+    until ``timeout`` seconds pass, then re-raises.  With ``expect_count``
+    > 0 polling instead continues until at least that many targets match;
+    on timeout with fewer it warns and continues with the ones found (zero
+    matches still re-raises).  Empty-match detection relies on the
+    "no PipelineRuns found" wording of the selectors' PlrtoolError - any
+    other PlrtoolError (bad flags, missing --namespace) re-raises
+    immediately without retrying.  Target set is a snapshot: PLRs
+    appearing after the last successful resolution are not picked up.
     """
+    if expect_count < 0:
+        raise PlrtoolError("--expect-count must not be negative")
+    if expect_count > 0 and not (
+        getattr(args, "selector", None) or getattr(args, "plr_since", None)
+    ):
+        raise PlrtoolError("--expect-count requires --selector or --plr-since")
     deadline = time.monotonic() + timeout
     first_retry = True
     while True:
         try:
-            return resolve_targets(args, cluster)
+            targets = resolve_targets(args, cluster)
         except PlrtoolError as exc:
             if "no PipelineRuns found" not in str(exc) or time.monotonic() >= deadline:
                 raise
-            if first_retry:
-                logger.info("no PLRs match yet; retrying discovery until timeout")
-                first_retry = False
+            found = 0
+        else:
+            if expect_count <= 0 or len(targets) >= expect_count:
+                return targets
+            found = len(targets)
+            if time.monotonic() >= deadline:
+                logger.warning(
+                    "discovery timeout: %d of %d expected PLRs found; continuing with those",
+                    found,
+                    expect_count,
+                )
+                return targets
+        if first_retry:
+            if expect_count > 0:
+                logger.info(
+                    "discovery: %d of %d expected PLRs found; retrying until timeout",
+                    found,
+                    expect_count,
+                )
             else:
-                logger.debug("still no PLRs matching; retrying discovery")
-            remaining = deadline - time.monotonic()
-            time.sleep(min(POLL_INTERVAL, remaining))
+                logger.info("no PLRs match yet; retrying discovery until timeout")
+            first_retry = False
+        else:
+            logger.debug("still not enough PLRs matching; retrying discovery")
+        remaining = deadline - time.monotonic()
+        time.sleep(min(POLL_INTERVAL, remaining))

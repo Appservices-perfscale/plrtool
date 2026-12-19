@@ -73,6 +73,15 @@ def test_cli_subcommand_help_and_defaults():
     assert dl_args.details_json == "d.json"
 
 
+def test_cli_expect_count_flag_defaults():
+    # selector-based subcommands expose the flag; default 0 = first match wins
+    assert parse_cli(["wait", "--namespace", "n", "--plr", "p"]).expect_count == 0
+    assert parse_cli(["download", "--namespace", "n", "--plr", "p"]).expect_count == 0
+    assert parse_cli(["count"]).expect_count == 0
+    args = parse_cli(["wait", "--namespace", "n", "--plr", "p", "--expect-count", "5"])
+    assert args.expect_count == 5
+
+
 def test_cli_count_defaults_and_outcomes():
     args = parse_cli(["count"])
     assert args.outcome == "all"
