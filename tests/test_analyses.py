@@ -8,6 +8,7 @@ from helpers import raw_plr, raw_pod, raw_taskrun
 
 import plrtool
 from plrtool import CacheStore, TimingOptions, run_errors, run_timing
+from plrtool.timing_report import PodScheduling, build_timing_report
 
 
 def test_run_timing_only_succeeded_and_summary(tmp_path):
@@ -79,6 +80,104 @@ def test_run_timing_plr_name_not_found(tmp_path):
     store = CacheStore(tmp_path)
     store.add_plr(raw_plr("ok-1"))
     assert run_timing(store, TimingOptions(plr_name="nope")) == 1
+
+
+def test_build_timing_report_derives_wait_times_and_scheduling(tmp_path):
+    """Pure builder: records in, report out -- no rendering, no I/O."""
+    store = CacheStore(tmp_path)
+    store.add_plr(
+        raw_plr(
+            "ok-1",
+            created="2026-08-13T10:00:00Z",
+            started="2026-08-13T10:00:10Z",
+            completed="2026-08-13T10:00:40Z",
+            refs=["ok-1-task"],
+        )
+    )
+    store.add_taskrun(
+        raw_taskrun(
+            "ok-1-task",
+            pod="pod-1",
+            steps=[("clone", "2026-08-13T10:00:11Z", "2026-08-13T10:00:14Z")],
+        )
+    )
+    store.add_pod(
+        raw_pod(
+            "pod-1",
+            created="2026-08-13T10:00:07Z",
+            conds=[("PodScheduled", "True", "-", "2026-08-13T10:00:09Z")],
+            containers=[
+                ("prepare", "Completed", "2026-08-13T10:00:11Z", "2026-08-13T10:00:12Z", 0)
+            ],
+        )
+    )
+    store.load()  # link TaskRun/Pod onto the PLR record
+    report = build_timing_report(store.plrs.values())
+    assert [plr.name for plr in report.plrs] == ["ok-1"]
+    plr = report.plrs[0]
+    assert (plr.pending, plr.running, plr.total) == (10, 30, 40)
+    assert plr.wait_time == 6  # PLR created 10:00:00, TR created 10:00:06
+    tr = plr.taskruns[0]
+    assert (tr.pending, tr.running, tr.total) == (1, 13, 14)
+    assert tr.wait_time == 5  # TR created 10:00:06, first step start 10:00:11
+    assert tr.steps[0].duration == 3
+    assert tr.pod is not None
+    assert tr.pod.scheduling == PodScheduling(2, 2, 1)
+
+
+def test_build_timing_report_aggregates_and_sorts(tmp_path):
+    """Succeeded PLRs sorted by startTime feed the aggregates; failed ones only histograms."""
+    from datetime import datetime
+
+    def epoch(*args) -> int:
+        return int(datetime(*args, tzinfo=UTC).timestamp())
+
+    store = CacheStore(tmp_path)
+    # ok-1 is created first but starts later than ok-2.
+    store.add_plr(
+        raw_plr(
+            "ok-1",
+            created="2026-08-13T10:00:00Z",
+            started="2026-08-13T10:00:30Z",
+            completed="2026-08-13T10:01:00Z",
+        )
+    )
+    store.add_plr(
+        raw_plr(
+            "ok-2",
+            created="2026-08-13T10:00:10Z",
+            started="2026-08-13T10:00:20Z",
+            completed="2026-08-13T10:00:50Z",
+        )
+    )
+    store.add_plr(
+        raw_plr(
+            "bad-1",
+            status="False",
+            reason="Failed",
+            created="2026-08-13T09:00:00Z",
+            started="2026-08-13T10:00:20Z",
+            completed="2026-08-13T10:01:00Z",
+        )
+    )
+    report = build_timing_report(store.plrs.values())
+    # Succeeded PLRs only, ordered by startTime (ok-2 started first).
+    assert [plr.name for plr in report.plrs] == ["ok-2", "ok-1"]
+    assert report.pending_durations == [10, 30]
+    assert report.running_durations == [30, 30]
+    assert report.total_durations == [40, 60]
+    assert report.created_epochs == [epoch(2026, 8, 13, 10, 0, 10), epoch(2026, 8, 13, 10, 0, 0)]
+    assert report.completed_duration_pairs == [
+        (epoch(2026, 8, 13, 10, 0, 50), 30),
+        (epoch(2026, 8, 13, 10, 1, 0), 30),
+    ]
+    assert report.running_intervals == [
+        (epoch(2026, 8, 13, 10, 0, 20), epoch(2026, 8, 13, 10, 0, 50)),
+        (epoch(2026, 8, 13, 10, 0, 30), epoch(2026, 8, 13, 10, 1, 0)),
+    ]
+    # The all_* timestamp lists cover every cached PLR, failed included.
+    assert [value.hour for value in report.all_created] == [10, 10, 9]
+    assert [value.second for value in report.all_started] == [30, 20, 20]
 
 
 def test_run_timing_gantt_pending_running_end_to_end(tmp_path, monkeypatch):

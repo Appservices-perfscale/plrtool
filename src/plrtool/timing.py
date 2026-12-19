@@ -1,11 +1,18 @@
-"""timing analysis over cached *succeeded* PipelineRuns (cache only)."""
+"""timing analysis over cached *succeeded* PipelineRuns (cache only).
+
+``run_timing`` selects the cached PLRs, builds a :class:`TimingReport` via
+``timing_report.build_timing_report`` (one walk over the Run Graph), and
+dispatches the thin renderers below: text ``--details``, JSON
+``--details-json``/``--summary``, and the matplotlib charts. All derived
+values (wait times, scheduling splits, duration buckets) come from the
+report; renderers only format and draw.
+"""
 
 from __future__ import annotations
 
 import argparse
 import datetime as dt
 import json
-from operator import attrgetter
 from pathlib import Path
 
 from .cache import CacheStore
@@ -13,9 +20,15 @@ from .constants import BLUE, RESET, TD_FMT, YELLOW
 from .labelfilter import parse_label_specs
 from .log import logger
 from .options import TimingOptions
-from .records import PLRRecord, PodRecord, TaskRunRecord
+from .timing_report import (
+    PLRTiming,
+    PodTiming,
+    TaskRunTiming,
+    TimingReport,
+    build_timing_report,
+)
 from .ui import section
-from .utils import duration_seconds, epoch_of, fmt_ts, parse_ts_dt, percentile
+from .utils import fmt_ts, percentile
 
 __all__ = ["cmd_timing", "run_timing"]
 
@@ -319,16 +332,16 @@ def run_timing(store: CacheStore, options: TimingOptions) -> int:
         plr_records = [rec]
     else:
         plr_records = list(store.plrs.values())
+    report = build_timing_report(plr_records)
     # All three timestamp histograms cover every cached PLR (not just the
     # succeeded ones), mirroring the historical --start-histogram behavior.
-    for path, attr, noun in (
-        (options.created_histogram, "created", "creation"),
-        (options.started_histogram, "started", "start"),
-        (options.completed_histogram, "completed", "completion"),
+    for path, values, noun in (
+        (options.created_histogram, report.all_created, "creation"),
+        (options.started_histogram, report.all_started, "start"),
+        (options.completed_histogram, report.all_completed, "completion"),
     ):
         if path is None:
             continue
-        values = [value for value in map(attrgetter(attr), plr_records) if value is not None]
         _render_histogram(
             values,
             options.histogram_buckets,
@@ -337,157 +350,91 @@ def run_timing(store: CacheStore, options: TimingOptions) -> int:
             path,
             datetime_x=True,
         )
-    plrs = sorted(
-        (rec for rec in plr_records if rec.succeeded_status == "True"),
-        key=lambda rec: (
-            rec.started is None,
-            rec.started or dt.datetime.min.replace(tzinfo=dt.UTC),
-        ),
-    )
-    if not plrs:
+    if not report.plrs:
         logger.warning("no succeeded PipelineRuns found in %s", store.path)
         return 0
 
-    created_epochs: list[int] = []
-    started_epochs: list[int] = []
-    completed_epochs: list[int] = []
-    pending_durations: list[int] = []
-    running_durations: list[int] = []
-    total_durations: list[int] = []
-    completed_duration_pairs: list[tuple[int, int]] = []
-    running_intervals: list[tuple[int, int]] = []
-    gantt: _Gantt | None = _Gantt() if options.gantt_chart else None
-    details_json: dict | None = {} if options.details_json else None
-
-    for rec in plrs:
-        pr_created = epoch_of(rec.created)
-        pr_started = epoch_of(rec.started)
-        pr_completed = epoch_of(rec.completed)
-        for value, bucket in (
-            (pr_created, created_epochs),
-            (pr_started, started_epochs),
-            (pr_completed, completed_epochs),
-        ):
-            if value is not None:
-                bucket.append(value)
-        pr_pending = duration_seconds(rec.created, rec.started)
-        pr_running = duration_seconds(rec.started, rec.completed)
-        pr_total = duration_seconds(rec.created, rec.completed)
-        if pr_completed is not None and pr_running is not None:
-            completed_duration_pairs.append((pr_completed, pr_running))
-        if pr_started is not None and pr_completed is not None:
-            running_intervals.append((pr_started, pr_completed))
-        for value, bucket in (
-            (pr_pending, pending_durations),
-            (pr_running, running_durations),
-            (pr_total, total_durations),
-        ):
-            if value is not None:
-                bucket.append(value)
-
-        if gantt is not None:
-            gantt.add(f"PLR {rec.name}", rec.created, rec.started, 0)
-            if rec.started is not None:
-                gantt.add(f"PLR {rec.name}", rec.started, rec.completed, 1)
-
-        if options.details:
-            _print_plr_header(rec)
-        if details_json is not None:
-            details_json[rec.name] = _plr_details_entry(rec)
-
-        trs_earliest: dt.datetime | None = None
-        for tr in sorted(
-            rec.taskruns, key=lambda item: item.created or dt.datetime.min.replace(tzinfo=dt.UTC)
-        ):
-            if tr.created is not None and (trs_earliest is None or tr.created < trs_earliest):
-                trs_earliest = tr.created
-            if options.details:
-                _print_tr(tr)
-            if gantt is not None and options.gantt_taskruns:
-                gantt.add(f"TR {tr.pipeline_task}", tr.created, tr.started, 0)
-                if tr.started is not None:
-                    gantt.add(f"TR {tr.pipeline_task}", tr.started, tr.completed, 2)
-            if tr.steps:
-                first_step: dt.datetime | None = None
-                if options.details:
-                    print(f"     {YELLOW}TaskRun steps:{RESET}")
-                for step in tr.steps:
-                    duration = duration_seconds(step.started_at, step.finished_at)
-                    reason = step.reason or "n/a"
-                    if options.details:
-                        print(
-                            f"       {step.name!s:<35} {('n/a' if duration is None else str(duration) + 's'):>5}  {reason}"
-                        )
-                    if gantt is not None and options.gantt_taskruns and options.gantt_steps:
-                        gantt.add(f"Step {step.name}", step.started_at, step.finished_at, 3)
-                    if step.started_at is not None and (
-                        first_step is None or step.started_at < first_step
-                    ):
-                        first_step = step.started_at
-                if first_step is not None and tr.created is not None:
-                    tr_wait = int((first_step - tr.created).total_seconds())
-                    if options.details:
-                        print(
-                            f"     {YELLOW}TaskRun wait time (creation to first step): {tr_wait}s{RESET}"
-                        )
-            if options.details and tr.pod is not None:
-                _print_pod(tr.pod)
-            if options.details:
-                print()
-        if rec.created is not None and trs_earliest is not None:
-            plr_wait = int((trs_earliest - rec.created).total_seconds())
-            if options.details:
-                print(
-                    f" ⤷ {YELLOW}PipelineRun wait time (creation to first TaskRun): {plr_wait}s{RESET}"
-                )
-        if options.details:
-            print()
-
-    if gantt is not None:
-        gantt.render(options.gantt_chart or "")
-
+    if options.details:
+        _render_details_text(report)
+    if options.gantt_chart:
+        _render_gantt(report, options.gantt_chart, options.gantt_taskruns, options.gantt_steps)
     if options.duration_histogram:
         _render_histogram(
-            running_durations,
+            report.running_durations,
             options.histogram_buckets,
             "PipelineRun durations",
             "duration [s]",
             options.duration_histogram,
         )
-
     if options.duration_over_time:
-        _render_duration_over_time(completed_duration_pairs, options.duration_over_time)
-
+        _render_duration_over_time(report.completed_duration_pairs, options.duration_over_time)
     if options.concurrency_over_time:
         _render_concurrency_over_time(
-            running_intervals,
-            min(created_epochs) if created_epochs else None,
-            max(completed_epochs) if completed_epochs else None,
+            report.running_intervals,
+            min(report.created_epochs) if report.created_epochs else None,
+            max(report.completed_epochs) if report.completed_epochs else None,
             options.concurrency_over_time,
         )
 
-    section("Summary", f"{len(plrs)} succeeded PipelineRuns")
-    _print_ts_range("creationTimestamp", created_epochs)
-    _print_ts_range("startTime", started_epochs)
-    _print_ts_range("completionTime", completed_epochs)
-    _print_duration_stats("pending", pending_durations)
-    _print_duration_stats("running", running_durations)
-    _print_duration_stats("total", total_durations)
+    section("Summary", f"{len(report.plrs)} succeeded PipelineRuns")
+    _print_ts_range("creationTimestamp", report.created_epochs)
+    _print_ts_range("startTime", report.started_epochs)
+    _print_ts_range("completionTime", report.completed_epochs)
+    _print_duration_stats("pending", report.pending_durations)
+    _print_duration_stats("running", report.running_durations)
+    _print_duration_stats("total", report.total_durations)
 
     if options.summary:
-        _write_summary(
-            options.summary,
-            created_epochs,
-            started_epochs,
-            completed_epochs,
-            pending_durations,
-            running_durations,
-            total_durations,
-            len(plrs),
-        )
-    if details_json is not None:
-        _write_details_json(options.details_json or "", details_json)
+        _write_summary(options.summary, report)
+    if options.details_json:
+        _write_details_json(options.details_json, _details_document(report))
     return 0
+
+
+def _render_details_text(report: TimingReport) -> None:
+    """Print the per-PLR timing details (original --details format)."""
+    for plr in report.plrs:
+        _print_plr_header(plr)
+        for tr in plr.taskruns:
+            _print_tr(tr)
+            if tr.steps:
+                print(f"     {YELLOW}TaskRun steps:{RESET}")
+                for step in tr.steps:
+                    duration_text = "n/a" if step.duration is None else f"{step.duration}s"
+                    print(f"       {step.name!s:<35} {duration_text:>5}  {step.reason or 'n/a'}")
+                if tr.wait_time is not None:
+                    print(
+                        f"     {YELLOW}TaskRun wait time (creation to first step): "
+                        f"{tr.wait_time}s{RESET}"
+                    )
+            if tr.pod is not None:
+                _print_pod(tr.pod)
+            print()
+        if plr.wait_time is not None:
+            print(
+                f" ⤷ {YELLOW}PipelineRun wait time (creation to first TaskRun): "
+                f"{plr.wait_time}s{RESET}"
+            )
+        print()
+
+
+def _render_gantt(report: TimingReport, output: str, taskruns: bool, steps: bool) -> None:
+    """Feed the report's PLR/TR/step segments into the Gantt chart renderer."""
+    gantt = _Gantt()
+    for plr in report.plrs:
+        gantt.add(f"PLR {plr.name}", plr.created, plr.started, 0)
+        if plr.started is not None:
+            gantt.add(f"PLR {plr.name}", plr.started, plr.completed, 1)
+        if not taskruns:
+            continue
+        for tr in plr.taskruns:
+            gantt.add(f"TR {tr.pipeline_task}", tr.created, tr.started, 0)
+            if tr.started is not None:
+                gantt.add(f"TR {tr.pipeline_task}", tr.started, tr.completed, 2)
+            if steps:
+                for step in tr.steps:
+                    gantt.add(f"Step {step.name}", step.started, step.finished, 3)
+    gantt.render(output)
 
 
 def _iso_ts(value: dt.datetime | None) -> str | None:
@@ -497,155 +444,99 @@ def _iso_ts(value: dt.datetime | None) -> str | None:
     return value.astimezone(dt.UTC).isoformat()
 
 
-def _plr_details_entry(rec: PLRRecord) -> dict:
+def _details_document(report: TimingReport) -> dict:
+    """Build the per-PLR details JSON document (top-level dict keyed by PLR name)."""
+    return {plr.name: _plr_details_entry(plr) for plr in report.plrs}
+
+
+def _plr_details_entry(plr: PLRTiming) -> dict:
     """Build the per-PLR details dict for --details-json (mirrors the printout)."""
-    taskruns = []
-    trs_earliest: dt.datetime | None = None
-    for tr in sorted(
-        rec.taskruns, key=lambda item: item.created or dt.datetime.min.replace(tzinfo=dt.UTC)
-    ):
-        if tr.created is not None and (trs_earliest is None or tr.created < trs_earliest):
-            trs_earliest = tr.created
-        taskruns.append(_tr_details_entry(tr))
-    plr_wait = None
-    if rec.created is not None and trs_earliest is not None:
-        plr_wait = int((trs_earliest - rec.created).total_seconds())
     return {
-        "name": rec.name,
-        "pipeline": rec.pipeline,
-        "created": _iso_ts(rec.created),
-        "started": _iso_ts(rec.started),
-        "completed": _iso_ts(rec.completed),
-        "pending": duration_seconds(rec.created, rec.started),
-        "running": duration_seconds(rec.started, rec.completed),
-        "total": duration_seconds(rec.created, rec.completed),
-        "plr_wait_time": plr_wait,
-        "taskruns": taskruns,
+        "name": plr.name,
+        "pipeline": plr.pipeline,
+        "created": _iso_ts(plr.created),
+        "started": _iso_ts(plr.started),
+        "completed": _iso_ts(plr.completed),
+        "pending": plr.pending,
+        "running": plr.running,
+        "total": plr.total,
+        "plr_wait_time": plr.wait_time,
+        "taskruns": [_tr_details_entry(tr) for tr in plr.taskruns],
     }
 
 
-def _tr_details_entry(tr: TaskRunRecord) -> dict:
+def _tr_details_entry(tr: TaskRunTiming) -> dict:
     """Build the per-TaskRun details dict for --details-json (mirrors the printout)."""
-    steps = []
-    first_step: dt.datetime | None = None
-    for step in tr.steps:
-        if step.started_at is not None and (first_step is None or step.started_at < first_step):
-            first_step = step.started_at
-        steps.append(
-            {
-                "name": step.name,
-                "duration": duration_seconds(step.started_at, step.finished_at),
-                "reason": step.reason,
-                "started": _iso_ts(step.started_at),
-                "finished": _iso_ts(step.finished_at),
-            }
-        )
-    tr_wait = None
-    if first_step is not None and tr.created is not None:
-        tr_wait = int((first_step - tr.created).total_seconds())
     return {
         "name": tr.name,
         "pipeline_task": tr.pipeline_task,
         "created": _iso_ts(tr.created),
         "started": _iso_ts(tr.started),
         "completed": _iso_ts(tr.completed),
-        "pending": duration_seconds(tr.created, tr.started),
-        "running": duration_seconds(tr.started, tr.completed),
-        "total": duration_seconds(tr.created, tr.completed),
-        "tr_wait_time": tr_wait,
-        "steps": steps,
+        "pending": tr.pending,
+        "running": tr.running,
+        "total": tr.total,
+        "tr_wait_time": tr.wait_time,
+        "steps": [
+            {
+                "name": step.name,
+                "duration": step.duration,
+                "reason": step.reason,
+                "started": _iso_ts(step.started),
+                "finished": _iso_ts(step.finished),
+            }
+            for step in tr.steps
+        ],
         "pod": _pod_details_entry(tr.pod) if tr.pod is not None else None,
     }
 
 
-def _pod_scheduled_time(pod: PodRecord) -> dt.datetime | None:
-    """Return the lastTransitionTime of the PodScheduled=True condition, or None."""
-    for ctype, cstatus, _reason, ctime in pod.conditions:
-        if ctype == "PodScheduled" and cstatus == "True":
-            return parse_ts_dt(ctime)
-    return None
-
-
-def _pod_scheduling(pod: PodRecord) -> dict:
-    """Compute the pod scheduling split from the cached manifest, or Nones.
-
-    Buckets: creationTimestamp -> PodScheduled=True, PodScheduled=True ->
-    earliest container startedAt (kubelet startup + image pull), and the
-    container wall time (earliest startedAt -> latest finishedAt).
-    """
-    scheduled = _pod_scheduled_time(pod)
-    starts = [
-        started
-        for container in pod.containers
-        for started in (container.running_started, container.terminated_started)
-        if started is not None
-    ]
-    finishes = [c.terminated_finished for c in pod.containers if c.terminated_finished is not None]
-    first_start = min(starts) if starts else None
-    last_finish = max(finishes) if finishes else None
-    return {
-        "pod_created_to_scheduled": duration_seconds(pod.created, scheduled),
-        "pod_scheduled_to_first_start": duration_seconds(scheduled, first_start),
-        "pod_containers_wall": duration_seconds(first_start, last_finish),
-    }
-
-
-def _pod_details_entry(pod: PodRecord) -> dict:
+def _pod_details_entry(pod: PodTiming) -> dict:
     """Build the per-Pod details dict for --details-json (mirrors the printout)."""
     conditions = [
         {"type": ctype, "status": cstatus, "reason": creason, "time": ctime}
         for ctype, cstatus, creason, ctime in pod.conditions
     ]
-    containers = [
-        {
-            "name": container.name,
-            "duration": duration_seconds(
-                container.terminated_started, container.terminated_finished
-            ),
-            "reason": container.terminated_reason,
-        }
-        for container in pod.containers
-    ]
     return {
         "name": pod.name,
         "node": pod.node,
         "conditions": conditions,
-        "containers": containers,
-        "scheduling": _pod_scheduling(pod),
+        "containers": [
+            {"name": c.name, "duration": c.duration, "reason": c.reason} for c in pod.containers
+        ],
+        "scheduling": {
+            "pod_created_to_scheduled": pod.scheduling.created_to_scheduled,
+            "pod_scheduled_to_first_start": pod.scheduling.scheduled_to_first_start,
+            "pod_containers_wall": pod.scheduling.containers_wall,
+        },
     }
 
 
-def _print_plr_header(rec: PLRRecord) -> None:
+def _print_plr_header(plr: PLRTiming) -> None:
     """Print the per-PLR timing header line (original format)."""
-    pending = duration_seconds(rec.created, rec.started)
-    total = duration_seconds(rec.created, rec.completed)
-    running = duration_seconds(rec.started, rec.completed)
-    print(f"{YELLOW}PipelineRun '{rec.name}' ({rec.pipeline}) duration:{RESET}")
+    print(f"{YELLOW}PipelineRun '{plr.name}' ({plr.pipeline}) duration:{RESET}")
     header = (
         f"  {'creationTimestamp':<22} {'startTime':<22} {'completionTime':<22}"
-        f" pending={'n/a' if pending is None else pending} "
-        f"total={'n/a' if total is None else total} "
-        f"running={'n/a' if running is None else running}"
+        f" pending={'n/a' if plr.pending is None else plr.pending} "
+        f"total={'n/a' if plr.total is None else plr.total} "
+        f"running={'n/a' if plr.running is None else plr.running}"
     )
     print(header.rstrip())
-    print(f"  {fmt_ts(rec.created):<22} {fmt_ts(rec.started):<22} {fmt_ts(rec.completed):<22}")
+    print(f"  {fmt_ts(plr.created):<22} {fmt_ts(plr.started):<22} {fmt_ts(plr.completed):<22}")
 
 
-def _print_tr(tr: TaskRunRecord) -> None:
+def _print_tr(tr: TaskRunTiming) -> None:
     """Print the per-TaskRun timing lines (original format)."""
     print(f" ⤷ {YELLOW}TaskRun '{tr.pipeline_task}' ({tr.name}):{RESET}")
-    pending = duration_seconds(tr.created, tr.started)
-    running = duration_seconds(tr.started, tr.completed)
-    total = duration_seconds(tr.created, tr.completed)
     print(
         f"     {fmt_ts(tr.created):<22} {fmt_ts(tr.started):<22} {fmt_ts(tr.completed):<22} "
-        f"pending={'n/a' if pending is None else pending}s "
-        f"running={'n/a' if running is None else running}s "
-        f"total={'n/a' if total is None else total}s"
+        f"pending={'n/a' if tr.pending is None else tr.pending}s "
+        f"running={'n/a' if tr.running is None else tr.running}s "
+        f"total={'n/a' if tr.total is None else tr.total}s"
     )
 
 
-def _print_pod(pod: PodRecord) -> None:
+def _print_pod(pod: PodTiming) -> None:
     """Print the pod node, conditions and container lines (original format)."""
     print(f"     {YELLOW}Pod '{pod.name}' on node {BLUE}{pod.node or 'null'}{RESET}")
     if pod.conditions:
@@ -655,43 +546,32 @@ def _print_pod(pod: PodRecord) -> None:
     if pod.containers:
         print(f"       {YELLOW}Pod container durations:{RESET}")
     for container in pod.containers:
-        duration = duration_seconds(container.terminated_started, container.terminated_finished)
-        duration_text = "n/a" if duration is None else f"{duration}s"
-        reason = container.terminated_reason or "n/a"
+        duration_text = "n/a" if container.duration is None else f"{container.duration}s"
+        reason = container.reason or "n/a"
         print(f"         {container.name:<35} {duration_text:>5}  {reason}")
-    scheduling = _pod_scheduling(pod)
 
     def _fmt_seconds(value: int | None) -> str:
         return "n/a" if value is None else f"{value}s"
 
     print(
         f"       {YELLOW}Pod scheduling:{RESET} "
-        f"created->scheduled {_fmt_seconds(scheduling['pod_created_to_scheduled'])}, "
+        f"created->scheduled {_fmt_seconds(pod.scheduling.created_to_scheduled)}, "
         f"scheduled->first container start "
-        f"{_fmt_seconds(scheduling['pod_scheduled_to_first_start'])} (includes image pull), "
-        f"containers wall {_fmt_seconds(scheduling['pod_containers_wall'])}"
+        f"{_fmt_seconds(pod.scheduling.scheduled_to_first_start)} (includes image pull), "
+        f"containers wall {_fmt_seconds(pod.scheduling.containers_wall)}"
     )
 
 
-def _write_summary(
-    path: str,
-    created: list,
-    started: list,
-    completed: list,
-    pending: list,
-    running: list,
-    total: list,
-    succeeded_count: int,
-) -> None:
+def _write_summary(path: str, report: TimingReport) -> None:
     """Write aggregate timing stats as JSON (mirrors the old timings.yaml)."""
     document = {
-        "creationTimestamp": _ts_stat(created),
-        "startTime": _ts_stat(started),
-        "completionTime": _ts_stat(completed),
-        "pending": _duration_stat(pending),
-        "running": _duration_stat(running),
-        "total": _duration_stat(total),
-        "Succeeded": {"total": succeeded_count, "True": succeeded_count},
+        "creationTimestamp": _ts_stat(report.created_epochs),
+        "startTime": _ts_stat(report.started_epochs),
+        "completionTime": _ts_stat(report.completed_epochs),
+        "pending": _duration_stat(report.pending_durations),
+        "running": _duration_stat(report.running_durations),
+        "total": _duration_stat(report.total_durations),
+        "Succeeded": {"total": len(report.plrs), "True": len(report.plrs)},
     }
     target = Path(path)
     target.parent.mkdir(parents=True, exist_ok=True)

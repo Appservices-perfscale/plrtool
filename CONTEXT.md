@@ -15,6 +15,10 @@ rename modules.
   (`link_run_graph` / `link_plr_taskruns`), shared by the online collector and
   the offline load, so the two provenance paths cannot produce differing
   pictures of the same cache.
+- **Timing Report** — the structured result of ONE walk over the Run Graph
+  (`timing_report.build_timing_report`): wait times, scheduling splits,
+  duration buckets and histogram values, computed once. The `timing` outputs
+  (text details, JSON details/summary, charts) are thin renderers behind it.
 - **Cache / Archive** — the on-disk JSON (plus legacy YAML) dump of every
   fetched object and one log file per container; the source of truth for
   offline analysis.
