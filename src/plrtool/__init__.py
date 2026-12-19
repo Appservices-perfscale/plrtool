@@ -118,6 +118,7 @@ from .targets import (
     TimeRangeSelector,
     add_selector_args,
     get_selectors,
+    live_session,
     resolve_targets,
     resolve_targets_with_retry,
 )
@@ -212,6 +213,7 @@ __all__ = [
     "ka_host_for_cluster",
     "link_plr_taskruns",
     "link_run_graph",
+    "live_session",
     "load_ka_conf",
     "load_manifest",
     "main",

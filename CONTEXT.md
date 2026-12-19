@@ -25,7 +25,11 @@ rename modules.
 - **Record** — the in-memory subset (`PLRRecord` / `TaskRunRecord` /
   `PodRecord`) extracted from a raw manifest by `records.parse_*`.
 - **Collection** — fetching a PLR (and optionally its details) from cluster or
-  KubeArchive into the cache, cached-wins.
+  KubeArchive into the cache, cached-wins. The cached-wins policy has ONE
+  home: `_fetch_or_cached` in `download.py` (PLR/TaskRun/Pod manifests;
+  container logs keep their own cache/read signatures). The live-mode session
+  wiring shared by `download`/`wait`/`count` (Cluster construction + retrying
+  target discovery) is `live_session` in `targets.py`.
 - **Target / Selector** — a single (namespace, plr) pair the tool operates on;
   selectors (`--namespace/--plr`, `--csv`) provide the targets.
 

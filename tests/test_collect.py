@@ -115,6 +115,30 @@ def test_collect_plr_manifest_cached_wins(tmp_path):
     assert rec.name == "plr-cached"
 
 
+def test_fetch_or_cached_policy(tmp_path):
+    # Single home of the cached-wins policy: cache hit -> cluster untouched,
+    # cache miss -> fetched from the cluster, neither -> None.
+    store = CacheStore(tmp_path)
+    store.add_taskrun(raw_taskrun("tr-cached"))
+
+    class SpyCluster(StubCluster):
+        def __init__(self, objects=None):
+            super().__init__(objects=objects)
+            self.calls = []
+
+        def get_object(self, kind, namespace, name):
+            self.calls.append((kind, namespace, name))
+            return super().get_object(kind, namespace, name)
+
+    spy = SpyCluster(objects={("taskrun", "ns-1", "tr-live"): raw_taskrun("tr-live")})
+    fetch = plrtool.download._fetch_or_cached
+    assert fetch(store, spy, "taskrun", "ns-1", "tr-cached")["metadata"]["name"] == "tr-cached"
+    assert spy.calls == []  # cached wins: the cluster is not touched
+    assert fetch(store, spy, "taskrun", "ns-1", "tr-live")["metadata"]["name"] == "tr-live"
+    assert spy.calls == [("taskrun", "ns-1", "tr-live")]
+    assert fetch(store, spy, "taskrun", "ns-1", "gone") is None
+
+
 def test_collect_plr_manifest_uses_legacy_yaml_cache(tmp_path):
     # Legacy {items:[...]} YAML cache is reused too (migrates to a JSON twin).
     store = CacheStore(tmp_path)

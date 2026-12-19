@@ -11,15 +11,12 @@ import argparse
 import time
 from dataclasses import dataclass
 from pathlib import Path
-from typing import TYPE_CHECKING
 
+from .cluster import Cluster
 from .constants import POLL_INTERVAL
 from .exceptions import NoTargetsFound, PlrtoolError
 from .log import logger
-from .utils import parse_iso_datetime
-
-if TYPE_CHECKING:
-    from .cluster import Cluster
+from .utils import parse_duration, parse_iso_datetime
 
 __all__ = [
     "CsvSelector",
@@ -30,6 +27,7 @@ __all__ = [
     "TimeRangeSelector",
     "add_selector_args",
     "get_selectors",
+    "live_session",
     "resolve_targets",
     "resolve_targets_with_retry",
 ]
@@ -327,3 +325,22 @@ def resolve_targets_with_retry(
             logger.debug("still not enough PLRs matching; retrying discovery")
         remaining = deadline - time.monotonic()
         time.sleep(min(POLL_INTERVAL, remaining))
+
+
+def live_session(args: argparse.Namespace) -> tuple[Cluster, list[Target]]:
+    """Wire the live mode shared by download/wait/count: Cluster + targets.
+
+    Builds the Cluster (picking up --ka-context/--ka-conf where the
+    subcommand defines them; subcommands without the flags get the Cluster
+    defaults) and resolves targets with the shared retrying discovery
+    (--discovery-timeout, --expect-count), so every live-mode cmd_* entry
+    point shares one wiring instead of hand-rolling it.
+    """
+    cluster = Cluster(
+        ka_context=getattr(args, "ka_context", None),
+        ka_conf=getattr(args, "ka_conf", None),
+    )
+    targets = resolve_targets_with_retry(
+        args, cluster, parse_duration(args.discovery_timeout), expect_count=args.expect_count
+    )
+    return cluster, targets

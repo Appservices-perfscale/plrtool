@@ -476,3 +476,54 @@ def test_expect_count_omitted_keeps_first_match(tmp_path, monkeypatch):
     targets = plrtool.resolve_targets_with_retry(args, cluster, timeout=600.0, expect_count=0)
     assert targets == [Target("ns-1", "plr-1"), Target("ns-1", "plr-2")]
     assert cluster.calls == 1
+
+
+def test_live_session_wires_cluster_and_targets(tmp_path, monkeypatch):
+    # One wiring for the live-mode cmd_* entry points: Cluster gets the
+    # --ka-context/--ka-conf overrides, targets come from retrying discovery.
+    built = {}
+
+    class ListStub:
+        def list_pipelinerun_names(self, namespace, since=None, until=None, label_selector=None):
+            return ["plr-1"]
+
+    def fake_cluster(**kwargs):
+        built.update(kwargs)
+        return ListStub()
+
+    monkeypatch.setattr(plrtool.targets, "Cluster", fake_cluster)
+    args = parse_cli(
+        [
+            "download",
+            "--namespace",
+            "ns-1",
+            "--selector",
+            "app=foo",
+            "--cache",
+            str(tmp_path),
+            "--ka-context",
+            "kubearchive-ctx",
+            "--ka-conf",
+            str(tmp_path / "ka.conf"),
+        ]
+    )
+    cluster, targets = plrtool.live_session(args)
+    assert built == {"ka_context": "kubearchive-ctx", "ka_conf": str(tmp_path / "ka.conf")}
+    assert targets == [Target("ns-1", "plr-1")]
+
+
+def test_live_session_without_ka_flags_uses_cluster_defaults(tmp_path, monkeypatch):
+    # wait defines no --ka-context/--ka-conf -> Cluster defaults (None/None).
+    built = {}
+
+    def fake_cluster(**kwargs):
+        built.update(kwargs)
+        return FakeListClusterScript([["plr-1"]])
+
+    monkeypatch.setattr(plrtool.targets, "Cluster", fake_cluster)
+    args = parse_cli(
+        ["wait", "--namespace", "ns-1", "--selector", "app=foo", "--cache", str(tmp_path)]
+    )
+    cluster, targets = plrtool.live_session(args)
+    assert built == {"ka_context": None, "ka_conf": None}
+    assert targets == [Target("ns-1", "plr-1")]

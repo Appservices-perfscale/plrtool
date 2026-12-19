@@ -12,13 +12,13 @@ from concurrent.futures import ThreadPoolExecutor, as_completed
 from pathlib import Path
 
 from .cache import CacheStore
-from .cluster import Cluster
+from .cluster import KIND_API, Cluster
 from .exceptions import ClusterError
 from .graph import link_plr_taskruns
 from .log import logger
 from .options import DeleteOptions, DownloadOptions, WaitOptions
 from .records import PLRRecord, parse_plr
-from .targets import Target, resolve_targets, resolve_targets_with_retry
+from .targets import Target, live_session, resolve_targets
 from .utils import parse_duration
 
 __all__ = [
@@ -36,6 +36,29 @@ __all__ = [
 # ---------------------------------------------------------------------------
 
 
+def _fetch_or_cached(
+    store: CacheStore, cluster: Cluster, kind: str, namespace: str, name: str
+) -> dict | None:
+    """Return one manifest from the cache, or fetch it from the cluster.
+
+    Single home of the cached-wins Collection policy (fetch-or-cached.sh
+    semantics): a cached object is reused without touching the cluster, a
+    cache miss is fetched from the live cluster/KubeArchive, and None means
+    the object does not exist anywhere (the caller decides how to report
+    that).  Container logs keep their own path: their cache and fetch
+    signatures differ (per-container log files, get_logs), so they are not
+    forced through this object-manifest interface.
+    """
+    raw = store.read_cached_object(kind, name)
+    if raw is not None:
+        logger.debug("using cached %s %s/%s", KIND_API[kind][1], namespace, name)
+        return raw
+    raw = cluster.get_object(kind, namespace, name)
+    if raw is not None:
+        logger.debug("fetched %s %s/%s", KIND_API[kind][1], namespace, name)
+    return raw
+
+
 def collect_plr_manifest(
     store: CacheStore,
     cluster: Cluster,
@@ -44,19 +67,14 @@ def collect_plr_manifest(
 ) -> tuple[str, PLRRecord | None]:
     """Fetch and cache one PLR manifest.
 
-    Cached files win (fetch-or-cached.sh semantics): when the PLR is already in
-    the cache it is used without touching the cluster.  Returns ("dumped",
-    record) when the PLR was cached, ("missing", None) when it does not exist
-    anywhere, or ("incomplete", None) when it is still running and
-    --also-incomplete was not set.  Raises ClusterError on API problems.
+    Cached files win (fetch-or-cached.sh semantics, one policy home in
+    _fetch_or_cached): when the PLR is already in the cache it is used
+    without touching the cluster.  Returns ("dumped", record) when the PLR
+    was cached, ("missing", None) when it does not exist anywhere, or
+    ("incomplete", None) when it is still running and --also-incomplete
+    was not set.  Raises ClusterError on API problems.
     """
-    raw = store.read_cached_object("pipelinerun", target.plr)
-    if raw is None:
-        raw = cluster.get_object("pipelinerun", target.namespace, target.plr)
-        if raw is not None:
-            logger.debug("fetched PipelineRun %s/%s", target.namespace, target.plr)
-    else:
-        logger.debug("using cached PipelineRun %s/%s", target.namespace, target.plr)
+    raw = _fetch_or_cached(store, cluster, "pipelinerun", target.namespace, target.plr)
     if raw is None:
         logger.warning(
             "%s/%s: PipelineRun not found in cache, cluster or KubeArchive",
@@ -82,8 +100,8 @@ def _fetch_details(
     """Fetch TaskRuns, Pods and (unless ``no_logs``) container logs for a PLR.
 
     Already-cached TaskRun/Pod/log files are reused instead of re-fetching
-    (same cached-wins policy as collect_plr_manifest).  The PLR -> TaskRun ->
-    Pod graph is assembled through the shared ``link_plr_taskruns`` seam - the
+    (same cached-wins policy as collect_plr_manifest, via _fetch_or_cached).
+    The PLR -> TaskRun -> Pod graph is assembled through the shared ``link_plr_taskruns`` seam - the
     same one the offline ``CacheStore.load()`` uses - so the in-memory picture
     of a cache cannot drift from a later offline load of the same directory.
 
@@ -95,13 +113,7 @@ def _fetch_details(
     """
     missing_logs = 0
     for tr_name in plr.tr_refs:
-        raw_tr = store.read_cached_object("taskrun", tr_name)
-        if raw_tr is None:
-            raw_tr = cluster.get_object("taskrun", target.namespace, tr_name)
-            if raw_tr is not None:
-                logger.debug("fetched TaskRun %s/%s", target.namespace, tr_name)
-        else:
-            logger.debug("using cached TaskRun %s/%s", target.namespace, tr_name)
+        raw_tr = _fetch_or_cached(store, cluster, "taskrun", target.namespace, tr_name)
         if raw_tr is None:
             logger.warning("TaskRun %s/%s not found; skipping", target.namespace, tr_name)
             continue
@@ -109,13 +121,7 @@ def _fetch_details(
         pod_name = tr.pod_name
         if not pod_name:
             continue
-        raw_pod = store.read_cached_object("pod", pod_name)
-        if raw_pod is None:
-            raw_pod = cluster.get_object("pod", target.namespace, pod_name)
-            if raw_pod is not None:
-                logger.debug("fetched Pod %s/%s", target.namespace, pod_name)
-        else:
-            logger.debug("using cached Pod %s/%s", target.namespace, pod_name)
+        raw_pod = _fetch_or_cached(store, cluster, "pod", target.namespace, pod_name)
         if raw_pod is None:
             logger.warning("Pod %s/%s not found; skipping", target.namespace, pod_name)
         else:
@@ -256,10 +262,7 @@ def cmd_download(args: argparse.Namespace) -> int:
         ka_context=args.ka_context,
         ka_conf=args.ka_conf,
     )
-    cluster = Cluster(ka_context=options.ka_context, ka_conf=options.ka_conf)
-    targets = resolve_targets_with_retry(
-        args, cluster, parse_duration(args.discovery_timeout), expect_count=args.expect_count
-    )
+    cluster, targets = live_session(args)
     store = CacheStore(options.cache_dir)
     return run_download(store, cluster, options, targets)
 
@@ -329,10 +332,7 @@ def cmd_wait(args: argparse.Namespace) -> int:
         timeout=parse_duration(args.timeout),
         dump_completed=args.dump_completed,
     )
-    cluster = Cluster()
-    targets = resolve_targets_with_retry(
-        args, cluster, parse_duration(args.discovery_timeout), expect_count=args.expect_count
-    )
+    cluster, targets = live_session(args)
     return run_wait(cluster, options, targets)
 
 

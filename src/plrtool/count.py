@@ -19,8 +19,7 @@ from .cache import CacheStore
 from .cluster import Cluster
 from .log import logger
 from .records import PLRRecord, parse_plr
-from .targets import Target, resolve_targets_with_retry
-from .utils import parse_duration
+from .targets import Target, live_session
 
 __all__ = [
     "OUTCOMES",
@@ -107,8 +106,5 @@ def cmd_count(args: argparse.Namespace) -> int:
     if not _live_mode(args):
         store = CacheStore(Path(args.cache)).load()
         return run_count_cache(store, args.outcome)
-    cluster = Cluster(ka_context=args.ka_context, ka_conf=args.ka_conf)
-    targets = resolve_targets_with_retry(
-        args, cluster, parse_duration(args.discovery_timeout), expect_count=args.expect_count
-    )
+    cluster, targets = live_session(args)
     return run_count_live(cluster, targets, args.outcome)

@@ -125,7 +125,7 @@ def test_cmd_count_live_mode_with_plr(tmp_path, monkeypatch, capsys):
             ),
         }
     )
-    monkeypatch.setattr(plrtool.count, "Cluster", lambda **kwargs: stub)
+    monkeypatch.setattr(plrtool.targets, "Cluster", lambda **kwargs: stub)
     args = parse_cli(["count", "--namespace", "ns-1", "--plr", "bad-1", "--outcome", "failed"])
     assert cmd_count(args) == 0
     assert capsys.readouterr().out == "1\n"
@@ -141,7 +141,7 @@ def test_cmd_count_live_mode_with_expect_count(tmp_path, monkeypatch, capsys):
             return ["ok-1", "bad-1"]
 
     stub = ListStub()
-    monkeypatch.setattr(plrtool.count, "Cluster", lambda **kwargs: stub)
+    monkeypatch.setattr(plrtool.targets, "Cluster", lambda **kwargs: stub)
     monkeypatch.setattr(plrtool.targets.time, "sleep", lambda s: None)
     args = parse_cli(
         [
