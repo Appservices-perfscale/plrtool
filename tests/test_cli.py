@@ -2,6 +2,8 @@
 
 from pathlib import Path
 
+import pytest
+
 from helpers import parse_cli
 
 import plrtool
@@ -69,6 +71,19 @@ def test_cli_subcommand_help_and_defaults():
         ["download", "--namespace", "n", "--plr", "p", "--with-timing", "--details-json", "d.json"]
     )
     assert dl_args.details_json == "d.json"
+
+
+def test_cli_count_defaults_and_outcomes():
+    args = parse_cli(["count"])
+    assert args.outcome == "all"
+    assert args.cache == "collected-data"
+    assert args.discovery_timeout == plrtool.DEFAULT_DISCOVERY_TIMEOUT
+
+    args = parse_cli(["count", "--outcome", "succeeded"])
+    assert args.outcome == "succeeded"
+    assert parse_cli(["count", "--ka-context", "ka"]).ka_context == "ka"
+    with pytest.raises(SystemExit):
+        parse_cli(["count", "--outcome", "bogus"])
 
 
 def test_cli_delete_defaults_and_override():

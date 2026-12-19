@@ -17,6 +17,7 @@ from .constants import (
     DEFAULT_LOG_FILE,
     DEFAULT_TIMEOUT,
 )
+from .count import OUTCOMES, cmd_count
 from .download import cmd_delete, cmd_download, cmd_wait
 from .errors import cmd_errors
 from .log import setup_logging
@@ -237,6 +238,32 @@ def build_arg_parser() -> argparse.ArgumentParser:
     )
     add_cache_arg(errors)
 
+    count = subparsers.add_parser("count", help="count PLRs by outcome and print a single integer")
+    add_cache_arg(count)
+    add_selector_args(count)
+    add_discovery_timeout_arg(count)
+    count.add_argument(
+        "--outcome",
+        choices=OUTCOMES,
+        default="all",
+        help=(
+            "which PLRs to count: succeeded (Succeeded=True), failed "
+            "(Succeeded=False), running, pending, or all (default: all)"
+        ),
+    )
+    count.add_argument(
+        "--ka-context", default=None, help="kubeconfig context pointing at KubeArchive"
+    )
+    count.add_argument(
+        "--ka-conf",
+        default=None,
+        metavar="FILE",
+        help=(
+            "kubectl-ka.conf mapping cluster -> KubeArchive host "
+            f"(default: ${DEFAULT_KA_CONF_ENV} or {DEFAULT_KA_CONF})"
+        ),
+    )
+
     normalize = subparsers.add_parser(
         "normalize", help="normalize a PLR manifest for diffing (reads YAML or JSON)"
     )
@@ -260,6 +287,7 @@ COMMANDS = {
     "wait": cmd_wait,
     "timing": cmd_timing,
     "errors": cmd_errors,
+    "count": cmd_count,
     "normalize": cmd_normalize,
     "delete": cmd_delete,
 }

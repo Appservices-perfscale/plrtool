@@ -17,6 +17,9 @@ Subcommands (see ``plrtool.cli`` / ``plrtool download --help``):
   timing   --cache DIR [--gantt-chart PATH [--gantt-no-taskruns]
            [--gantt-no-steps]] [--summary FILE]
   errors   --cache DIR
+  count    --cache DIR [--outcome succeeded|failed|running|pending|all]
+            (or live targets: --namespace NS with --plr/--csv/--plr-since/
+            --plr-until/--selector) - prints a single integer
   normalize FILE [--params-only]
 
 Concurrency, cache path and log verbosity all have sensible defaults.
@@ -54,6 +57,14 @@ from .constants import (
     RETRY_SLEEP,
     TD_FMT,
     YELLOW,
+)
+from .count import (
+    OUTCOMES,
+    classify_outcome,
+    cmd_count,
+    count_outcome,
+    run_count_cache,
+    run_count_live,
 )
 from .download import (
     cmd_delete,
@@ -129,6 +140,7 @@ __all__ = [
     # constants
     "LOG_FILENAME",
     "MISSING",
+    "OUTCOMES",
     "POLL_INTERVAL",
     "RED",
     "RESET",
@@ -164,6 +176,8 @@ __all__ = [
     # cli
     "build_arg_parser",
     "classify_failures",
+    "classify_outcome",
+    "cmd_count",
     "cmd_delete",
     "cmd_download",
     "cmd_errors",
@@ -177,6 +191,8 @@ __all__ = [
     "collect_plr_manifest",
     "collect_pod_data",
     "collect_taskrun_conditions",
+    # count
+    "count_outcome",
     "duration_seconds",
     "epoch_of",
     "fmt_ts",
@@ -199,6 +215,8 @@ __all__ = [
     "percentile",
     "resolve_targets",
     "resolve_targets_with_retry",
+    "run_count_cache",
+    "run_count_live",
     "run_delete",
     "run_download",
     "run_errors",

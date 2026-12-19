@@ -25,6 +25,8 @@ uv run plrtool delete   --csv targets.csv --timeout 1m
 uv run plrtool timing   --cache DIR --gantt-chart chart.png --summary stats.json
 uv run plrtool timing   --cache DIR --created-at-histogram created.png --started-at-histogram starts.png --completed-at-histogram completed.png --duration-histogram durations.png --histogram-buckets 50
 uv run plrtool errors   --cache DIR
+uv run plrtool count   --cache DIR --outcome succeeded
+uv run plrtool count   --namespace NS --selector 'app=load-test' --outcome succeeded
 uv run plrtool normalize plr.yaml [--params-only]
 ```
 
@@ -76,6 +78,24 @@ uv run plrtool download --namespace NS --selector 'app=load-test,tier!=canary' -
 Like the time-range selector, results are unioned and deduplicated with
 the other selectors (`--plr`, `--csv`, `--plr-since`/`--plr-until`).
 
+### Counting PipelineRuns
+
+`count` prints a single integer to stdout (all logging goes to stderr/the
+log file), so scripts can use it directly without `yq`:
+
+```bash
+uv run plrtool count --cache DIR --outcome succeeded
+uv run plrtool count --namespace NS --selector 'app=load-test' --outcome all
+```
+
+Outcomes: `succeeded` (Succeeded=True condition), `failed` (Succeeded=False),
+`running` (started, not completed), `pending` (not started yet) and `all`
+(total, the default). Without selector flags it counts the cache; with
+`--namespace`/`--plr`, `--csv`, `--plr-since`/`--plr-until` or `--selector` it
+resolves live-cluster targets (live cluster + KubeArchive) exactly like
+`download`/`wait`, including the retry-until-first-match discovery. `all`
+needs no per-PLR fetches; other outcomes fetch each manifest to classify it.
+
 ### Subcommands
 
 | command    | does                                                              |
@@ -85,6 +105,7 @@ the other selectors (`--plr`, `--csv`, `--plr-since`/`--plr-until`).
 | `delete`   | delete PLRs and wait for them to be gone (timeout per PLR)       |
 | `timing`   | aggregate timing stats of cached *succeeded* PLRs (cache only)    |
 | `errors`   | histogram conditions/reasons + classify failures (cache only)     |
+| `count`    | print how many PLRs match an outcome (cache or live cluster)      |
 | `normalize`| print PLR manifest with run-specific noise removed (for diffing)  |
 
 ## Cache layout
