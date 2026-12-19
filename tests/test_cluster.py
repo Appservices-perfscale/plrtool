@@ -1,13 +1,20 @@
-"""Unit tests for cluster access: KubeArchive config resolution and API-version probing."""
+"""Unit tests for cluster access: backends, KubeArchive config, fallback policy."""
 
 import json
+import logging
 import types
 
 import yaml
 from helpers import FakeDynClient
 
 import plrtool
-from plrtool.cluster import Cluster, _build_ka_client_from_host, _ka_conf_host
+from plrtool.cluster import (
+    ArchiveBackend,
+    Cluster,
+    LiveBackend,
+    _build_ka_client_from_host,
+    _ka_conf_host,
+)
 
 
 class FakeKaApiClient:
@@ -35,16 +42,71 @@ class FakeKaApiClient:
         return types.SimpleNamespace(data=json.dumps(payload).encode())
 
 
+class FakeBackend:
+    """One fake Backend covering every operation (the Cluster seam)."""
+
+    def __init__(self, label, objects=None, names=None, logs=None, fail_with=None):
+        self.label = label
+        self.objects = objects or {}
+        self.names = list(names or [])
+        self.logs = logs or {}
+        self.fail_with = fail_with
+        self.calls = []
+
+    def get_one(self, kind, namespace, name):
+        from kubernetes.client.rest import ApiException
+
+        self.calls.append(("get_one", kind, namespace, name))
+        if self.fail_with:
+            raise self.fail_with
+        if (kind, namespace, name) not in self.objects:
+            raise ApiException(status=404)
+        return self.objects[(kind, namespace, name)]
+
+    def list_kind(self, kind, namespace, since=None, until=None, label_selector=None):
+        self.calls.append(("list_kind", kind, namespace, since, until, label_selector))
+        if self.fail_with:
+            raise self.fail_with
+        return [{"metadata": {"name": name}} for name in self.names]
+
+    def get_logs(self, namespace, pod, container):
+        self.calls.append(("get_logs", namespace, pod, container))
+        if self.fail_with:
+            raise self.fail_with
+        return self.logs[(namespace, pod, container)]
+
+
+def make_live(dyn):
+    """LiveBackend around a fake DynamicClient (core set per test)."""
+    live = object.__new__(LiveBackend)
+    live.dyn = dyn
+    live.core = None
+    return live
+
+
+def make_cluster(*backends):
+    """Cluster wired to the given backends (no network, no __init__)."""
+    cluster = object.__new__(Cluster)
+    cluster.backends = list(backends)
+    cluster.live = backends[0] if backends else None
+    return cluster
+
+
 SAMPLE_KA_CONF = {
     "kflux-ocp-p01": {
         "server_url": "https://api.kflux-ocp-p01.7ayg.p1.openshiftapps.com:6443",
         "host": "https://kubearchive-api-server-product-kubearchive.apps.kflux-ocp-p01.7ayg.p1.openshiftapps.com",
     },
     "stone-prd-rh01": {
-        "server_url": "https://api.stone-prd-rh01.pg1f.p1.openshiftapps.com:6443",
+        "server_url": "https://api.stone-prd-rh01.pg1f.p1.openshiftapps.com",
         "host": "https://kubearchive-api-server-product-kubearchive.apps.stone-prd-rh01.pg1f.p1.openshiftapps.com",
     },
 }
+
+
+# ---------------------------------------------------------------------------
+# KubeArchive config resolution
+# ---------------------------------------------------------------------------
 
 
 def test_ka_host_for_cluster():
@@ -72,28 +134,6 @@ def test_ka_host_matches_by_server_url():
         plrtool.ka_host_for_cluster(clusters, normalized_name, server)
         == "https://kubearchive.example"
     )
-
-
-def test_get_object_tries_all_api_versions():
-    # api_version probing order: v1 first, v1beta1 as fallback.
-    ka = FakeDynClient(
-        served_versions={"tekton.dev/v1", "tekton.dev/v1beta1"},
-        get_404_for={"tekton.dev/v1"},
-    )
-    obj = Cluster._get_from(ka, "pipelinerun", "ns-1", "plr-1")
-    assert obj["metadata"]["name"] == "plr-1"
-    versions = [call[1] for call in ka.calls if call[0] == "discover"]
-    assert versions == ["tekton.dev/v1", "tekton.dev/v1beta1"]
-
-
-def test_get_from_falls_through_to_v1beta1_only():
-    # v1 not in discovery at all -> falls through to v1beta1.
-    ka = FakeDynClient(served_versions={"tekton.dev/v1beta1"})
-    obj = Cluster._get_from(ka, "taskrun", "ns-1", "tr-1")
-    assert obj["metadata"]["name"] == "tr-1"
-    versions = [call[1] for call in ka.calls if call[0] == "discover"]
-    assert versions == ["tekton.dev/v1", "tekton.dev/v1beta1"]
-    assert "get" in [call[0] for call in ka.calls]
 
 
 def test_load_ka_conf(tmp_path):
@@ -141,8 +181,6 @@ def test_ka_conf_host_resolution(monkeypatch, tmp_path):
 def test_resolve_ka_client_warns_when_unconfigured(monkeypatch, caplog):
     # No KA context, no ka.conf entry, no auto-detected context -> None,
     # but a warning with the 'oc ka' fix hint must reach the user.
-    import logging
-
     cluster = object.__new__(Cluster)
     cluster.ka_context = None
     cluster.ka_conf = None
@@ -179,6 +217,11 @@ def test_ka_client_does_not_get_host_re_stamped_by_refresh_hook(monkeypatch):
     assert cfg.get_api_key_with_prefix("BearerToken") == "Bearer test-token"
     # host must NOT have been re-stamped to the live cluster
     assert cfg.host == ka_host
+
+
+# ---------------------------------------------------------------------------
+# _KubeArchiveClient (transport)
+# ---------------------------------------------------------------------------
 
 
 def test_ka_client_builds_grouped_and_core_urls():
@@ -301,102 +344,6 @@ def test_ka_client_new_style_raises_api_exception_on_404():
         assert exc.status == 404
 
 
-def test_get_logs_prefers_live_cluster():
-    from plrtool.cluster import _KubeArchiveClient
-
-    cluster = object.__new__(Cluster)
-    api = FakeKaApiClient()
-    cluster.ka_dyn = _KubeArchiveClient(api)
-
-    class OkCore:
-        def read_namespaced_pod_log(self, name, namespace, container, _preload_content=True):
-            # real CoreV1Api signature: name (pod) first, namespace second.
-            return f"live-log:{namespace}/{name}/{container}"
-
-    cluster.core = OkCore()
-    assert cluster.get_logs("ns-1", "pod-1", "c-1") == "live-log:ns-1/pod-1/c-1"
-    assert api.calls == []  # live cluster served the logs; KA never consulted
-
-
-def test_get_logs_decodes_live_response_bytes():
-    """Live fetch returns a response object; body bytes must become real text."""
-    cluster = object.__new__(Cluster)
-    cluster.ka_dyn = None
-
-    class BytesCore:
-        def read_namespaced_pod_log(self, name, namespace, container, _preload_content=True):
-            assert _preload_content is False  # deserialization must be bypassed
-            return types.SimpleNamespace(data=b"line1\nline2\n")
-
-    cluster.core = BytesCore()
-    assert cluster.get_logs("n", "p", "c") == "line1\nline2\n"
-
-
-def test_get_logs_live_payload_with_lazy_read():
-    """Response whose data is only filled by read() (kubernetes RESTResponse)."""
-    cluster = object.__new__(Cluster)
-    cluster.ka_dyn = None
-
-    class LazyCore:
-        def read_namespaced_pod_log(self, name, namespace, container, _preload_content=True):
-            resp = types.SimpleNamespace(status=200, data=None)
-
-            def read():
-                resp.data = b"lazy\nlog\n"
-                return resp.data
-
-            resp.read = read
-            return resp
-
-    cluster.core = LazyCore()
-    assert cluster.get_logs("n", "p", "c") == "lazy\nlog\n"
-
-
-def test_get_logs_falls_back_to_kubearchive():
-    from kubernetes.client.rest import ApiException
-
-    from plrtool.cluster import _KubeArchiveClient
-
-    cluster = object.__new__(Cluster)
-    api = FakeKaApiClient()
-    cluster.ka_dyn = _KubeArchiveClient(api)
-
-    class FailCore:
-        def read_namespaced_pod_log(self, name, namespace, container, _preload_content=True):
-            raise ApiException(status=404)
-
-    cluster.core = FailCore()
-    assert cluster.get_logs("n", "p", "c") == json.dumps({"metadata": {"name": "x"}, "ok": True})
-    assert api.calls[0][0] == "/api/v1/namespaces/n/pods/p/log?container=c"
-
-
-def test_get_logs_returns_none_without_kubearchive():
-    from kubernetes.client.rest import ApiException
-
-    cluster = object.__new__(Cluster)
-    cluster.ka_dyn = None
-
-    class FailCore:
-        def read_namespaced_pod_log(self, name, namespace, container, _preload_content=True):
-            raise ApiException(status=404)
-
-    cluster.core = FailCore()
-    assert cluster.get_logs("n", "p", "c") is None
-
-
-def test_get_from_ka_client_falls_through_api_versions_on_404():
-    from plrtool.cluster import _KubeArchiveClient
-
-    api = FakeKaApiClient(fail_with=("/apis/tekton.dev/v1/namespaces/ns-1/pipelineruns/plr-1",))
-    obj = Cluster._get_from(_KubeArchiveClient(api), "pipelinerun", "ns-1", "plr-1")
-    assert obj["ok"] is True
-    paths = [path for path, _, _ in api.calls]
-    assert paths == [
-        "/apis/tekton.dev/v1/namespaces/ns-1/pipelineruns/plr-1",
-        "/apis/tekton.dev/v1beta1/namespaces/ns-1/pipelineruns/plr-1",
-    ]
-
-
 def test_ka_client_list_builds_url_with_filters():
     from plrtool.cluster import _KubeArchiveClient
 
@@ -414,31 +361,6 @@ def test_ka_client_list_builds_url_with_filters():
     assert "creationTimestampAfter=2026-08-01T00%3A00%3A00Z" in path
 
 
-def test_list_from_follows_continue_tokens(caplog):
-    import logging
-
-    from plrtool.cluster import _KubeArchiveClient
-
-    api = FakeKaApiClient(
-        pages=[
-            {"items": [{"metadata": {"name": "plr-1"}}], "metadata": {"continue": "tok-1"}},
-            {"items": [{"metadata": {"name": "plr-2"}}], "metadata": {}},
-        ]
-    )
-    with caplog.at_level(logging.DEBUG, logger="plrtool"):
-        items = Cluster._list_from(_KubeArchiveClient(api), "pipelinerun", "ns-1")
-    assert [item["metadata"]["name"] for item in items] == ["plr-1", "plr-2"]
-    paths = [path for path, _, _ in api.calls]
-    assert paths[0].endswith("?limit=100")
-    assert "continue=tok-1" in paths[1]
-    assert "limit=100" in paths[1]
-    # one DEBUG line per page, with running totals
-    page_lines = [line for line in caplog.text.splitlines() if "page 1 returned" in line]
-    assert len(page_lines) == 1
-    assert "1 item(s), 1 total, more=True" in page_lines[0]
-    assert "page 2 returned 1 item(s), 2 total, more=False" in caplog.text
-
-
 def test_ka_client_list_wraps_truncated_json():
     """Truncated KubeArchive body (HTTP 200, mid-stream DB error) -> ClusterError."""
     from plrtool.cluster import _KubeArchiveClient
@@ -453,67 +375,193 @@ def test_ka_client_list_wraps_truncated_json():
         assert "35 bytes" in str(exc)
 
 
+# ---------------------------------------------------------------------------
+# Backends: api-version probing and paging
+# ---------------------------------------------------------------------------
+
+
+def test_live_get_one_tries_all_api_versions():
+    # api_version probing order: v1 first, v1beta1 as fallback.
+    dyn = FakeDynClient(
+        served_versions={"tekton.dev/v1", "tekton.dev/v1beta1"},
+        get_404_for={"tekton.dev/v1"},
+    )
+    obj = make_live(dyn).get_one("pipelinerun", "ns-1", "plr-1")
+    assert obj["metadata"]["name"] == "plr-1"
+    versions = [call[1] for call in dyn.calls if call[0] == "discover"]
+    assert versions == ["tekton.dev/v1", "tekton.dev/v1beta1"]
+
+
+def test_live_get_one_falls_through_to_v1beta1_only():
+    # v1 not in discovery at all -> falls through to v1beta1.
+    dyn = FakeDynClient(served_versions={"tekton.dev/v1beta1"})
+    obj = make_live(dyn).get_one("taskrun", "ns-1", "tr-1")
+    assert obj["metadata"]["name"] == "tr-1"
+    versions = [call[1] for call in dyn.calls if call[0] == "discover"]
+    assert versions == ["tekton.dev/v1", "tekton.dev/v1beta1"]
+    assert "get" in [call[0] for call in dyn.calls]
+
+
+def test_archive_get_one_falls_through_api_versions_on_404():
+    from plrtool.cluster import _KubeArchiveClient
+
+    api = FakeKaApiClient(fail_with=("/apis/tekton.dev/v1/namespaces/ns-1/pipelineruns/plr-1",))
+    obj = ArchiveBackend(_KubeArchiveClient(api)).get_one("pipelinerun", "ns-1", "plr-1")
+    assert obj["ok"] is True
+    paths = [path for path, _, _ in api.calls]
+    assert paths == [
+        "/apis/tekton.dev/v1/namespaces/ns-1/pipelineruns/plr-1",
+        "/apis/tekton.dev/v1beta1/namespaces/ns-1/pipelineruns/plr-1",
+    ]
+
+
+def test_archive_list_kind_follows_continue_tokens(caplog):
+    from plrtool.cluster import _KubeArchiveClient
+
+    api = FakeKaApiClient(
+        pages=[
+            {"items": [{"metadata": {"name": "plr-1"}}], "metadata": {"continue": "tok-1"}},
+            {"items": [{"metadata": {"name": "plr-2"}}], "metadata": {}},
+        ]
+    )
+    with caplog.at_level(logging.DEBUG, logger="plrtool"):
+        items = ArchiveBackend(_KubeArchiveClient(api)).list_kind("pipelinerun", "ns-1")
+    assert [item["metadata"]["name"] for item in items] == ["plr-1", "plr-2"]
+    paths = [path for path, _, _ in api.calls]
+    assert paths[0].endswith("?limit=100")
+    assert "continue=tok-1" in paths[1]
+    assert "limit=100" in paths[1]
+    # one DEBUG line per page, with running totals
+    page_lines = [line for line in caplog.text.splitlines() if "page 1 returned" in line]
+    assert len(page_lines) == 1
+    assert "1 item(s), 1 total, more=True" in page_lines[0]
+    assert "page 2 returned 1 item(s), 2 total, more=False" in caplog.text
+
+
+def test_archive_list_kind_translates_time_filters():
+    import datetime as dt
+
+    from plrtool.cluster import _KubeArchiveClient
+
+    api = FakeKaApiClient(pages=[{"items": [], "metadata": {}}])
+    ArchiveBackend(_KubeArchiveClient(api)).list_kind(
+        "pipelinerun",
+        "ns-1",
+        since=dt.datetime(2026, 8, 1, tzinfo=dt.UTC),
+        until=dt.datetime(2026, 8, 5, tzinfo=dt.UTC),
+    )
+    path = api.calls[0][0]
+    assert "creationTimestampAfter=2026-08-01T00%3A00%3A00Z" in path
+    assert "creationTimestampBefore=2026-08-05T00%3A00%3A00Z" in path
+
+
+def test_live_list_kind_maps_dynamic_client_query():
+    # DynamicClient has no .list: a nameless get lists, limit rides along.
+    dyn = FakeDynClient(
+        served_versions={"tekton.dev/v1"},
+        list_pages=[{"items": [{"metadata": {"name": "plr-1"}}], "metadata": {}}],
+    )
+    items = make_live(dyn).list_kind("pipelinerun", "ns-1", label_selector="app=foo")
+    assert [item["metadata"]["name"] for item in items] == ["plr-1"]
+    list_calls = [call for call in dyn.calls if call[0] == "list"]
+    assert list_calls[0][3] == {"limit": 100, "label_selector": "app=foo"}
+
+
+# ---------------------------------------------------------------------------
+# Cluster: candidate fallback policy over the Backend seam
+# ---------------------------------------------------------------------------
+
+
+def test_cluster_policy_runs_on_any_backend():
+    # One fake Backend covers every operation; Cluster never sees the client
+    # behind the seam.
+    live = FakeBackend(
+        "live",
+        objects={("pipelinerun", "ns-1", "plr-1"): {"metadata": {"name": "plr-1"}}},
+        names=["plr-1"],
+        logs={("ns-1", "pod-1", "c-1"): "live-log"},
+    )
+    archive = FakeBackend("kubearchive", names=["plr-2"])
+    cluster = make_cluster(live, archive)
+
+    assert cluster.get_object("pipelinerun", "ns-1", "plr-1")["metadata"]["name"] == "plr-1"
+    # union across backends
+    assert cluster.list_pipelinerun_names("ns-1") == ["plr-1", "plr-2"]
+    # list_kind received the caller's filters verbatim
+    assert live.calls[1] == ("list_kind", "pipelinerun", "ns-1", None, None, None)
+    assert archive.calls[0] == ("list_kind", "pipelinerun", "ns-1", None, None, None)
+    # logs: first backend wins
+    assert cluster.get_logs("ns-1", "pod-1", "c-1") == "live-log"
+    assert [call[0] for call in archive.calls] == ["list_kind"]
+
+
 def test_list_pipelinerun_names_unions_and_filters():
     import datetime as dt
 
     from plrtool.cluster import _KubeArchiveClient
 
-    cluster = object.__new__(Cluster)
-    cluster.dyn = FakeDynClient(
-        served_versions={"tekton.dev/v1"},
-        list_pages=[
-            {
-                "items": [
+    cluster = make_cluster(
+        make_live(
+            FakeDynClient(
+                served_versions={"tekton.dev/v1"},
+                list_pages=[
                     {
-                        "metadata": {
-                            "name": "live-old",
-                            "creationTimestamp": "2026-07-31T00:00:00Z",
-                        }
-                    },
-                    {
-                        "metadata": {
-                            "name": "live-new",
-                            "creationTimestamp": "2026-08-02T00:00:00Z",
-                        }
-                    },
-                ],
-                "metadata": {},
-            }
-        ],
-    )
-    api = FakeKaApiClient(
-        pages=[
-            {
-                "items": [
-                    {
-                        "metadata": {
-                            "name": "live-new",
-                            "creationTimestamp": "2026-08-02T00:00:00Z",
-                        }
-                    },
-                    {
-                        "metadata": {
-                            "name": "ka-only",
-                            "creationTimestamp": "2026-08-03T00:00:00Z",
-                        }
-                    },
-                ],
-                "metadata": {"continue": "tok"},
-            },
-            {
-                "items": [
-                    {
-                        "metadata": {
-                            "name": "ka-page2",
-                            "creationTimestamp": "2026-08-04T00:00:00Z",
-                        }
+                        "items": [
+                            {
+                                "metadata": {
+                                    "name": "live-old",
+                                    "creationTimestamp": "2026-07-31T00:00:00Z",
+                                }
+                            },
+                            {
+                                "metadata": {
+                                    "name": "live-new",
+                                    "creationTimestamp": "2026-08-02T00:00:00Z",
+                                }
+                            },
+                        ],
+                        "metadata": {},
                     }
                 ],
-                "metadata": {},
-            },
-        ]
+            )
+        ),
+        ArchiveBackend(
+            _KubeArchiveClient(
+                FakeKaApiClient(
+                    pages=[
+                        {
+                            "items": [
+                                {
+                                    "metadata": {
+                                        "name": "live-new",
+                                        "creationTimestamp": "2026-08-02T00:00:00Z",
+                                    }
+                                },
+                                {
+                                    "metadata": {
+                                        "name": "ka-only",
+                                        "creationTimestamp": "2026-08-03T00:00:00Z",
+                                    }
+                                },
+                            ],
+                            "metadata": {"continue": "tok"},
+                        },
+                        {
+                            "items": [
+                                {
+                                    "metadata": {
+                                        "name": "ka-page2",
+                                        "creationTimestamp": "2026-08-04T00:00:00Z",
+                                    }
+                                }
+                            ],
+                            "metadata": {},
+                        },
+                    ]
+                )
+            )
+        ),
     )
-    cluster.ka_dyn = _KubeArchiveClient(api)
     since = dt.datetime(2026, 8, 1, tzinfo=dt.UTC)
     until = dt.datetime(2026, 8, 5, tzinfo=dt.UTC)
     # strict bounds: live-old (== since boundary excluded too if equal)
@@ -522,17 +570,40 @@ def test_list_pipelinerun_names_unions_and_filters():
         "ka-only",
         "ka-page2",
     ]
-    # KubeArchive got the server-side time filters, the live cluster did not.
-    ka_paths = [path for path, _, _ in api.calls]
-    assert "creationTimestampAfter=2026-08-01T00%3A00%3A00Z" in ka_paths[0]
-    dyn_list_calls = [call for call in cluster.dyn.calls if call[0] == "list"]
-    assert dyn_list_calls[0][3] == {"limit": 100}
+
+
+def test_list_pipelinerun_names_label_selector_applied_server_side():
+    from plrtool.cluster import _KubeArchiveClient
+
+    dyn = FakeDynClient(
+        served_versions={"tekton.dev/v1"},
+        list_pages=[{"items": [{"metadata": {"name": "live-1"}}], "metadata": {}}],
+    )
+    api = FakeKaApiClient(pages=[{"items": [{"metadata": {"name": "ka-1"}}], "metadata": {}}])
+    cluster = make_cluster(make_live(dyn), ArchiveBackend(_KubeArchiveClient(api)))
+    assert cluster.list_pipelinerun_names("ns-1", label_selector="app=foo") == [
+        "live-1",
+        "ka-1",
+    ]
+    # live cluster: label_selector rides along as a query param
+    dyn_list_calls = [call for call in dyn.calls if call[0] == "list"]
+    assert dyn_list_calls[0][3] == {"limit": 100, "label_selector": "app=foo"}
+    # KubeArchive: labelSelector lands in the URL
+    assert "labelSelector=app%3Dfoo" in api.calls[0][0]
+
+
+def test_list_pipelinerun_names_partial_failure_warns(caplog):
+    # one backend fails, the other returns results -> results + warning
+    live = FakeBackend("live", fail_with=RuntimeError("boom"))
+    archive = FakeBackend("kubearchive", names=["ka-1"])
+    cluster = make_cluster(live, archive)
+    with caplog.at_level(logging.WARNING, logger="plrtool"):
+        assert cluster.list_pipelinerun_names("ns-1") == ["ka-1"]
+    assert "partial PipelineRun list" in caplog.text
 
 
 def test_list_pipelinerun_names_raises_when_all_backends_fail():
-    cluster = object.__new__(Cluster)
-    cluster.dyn = FakeDynClient(served_versions=set())
-    cluster.ka_dyn = None
+    cluster = make_cluster(make_live(FakeDynClient(served_versions=set())))
     try:
         cluster.list_pipelinerun_names("ns-1")
         raise AssertionError("expected ClusterError")
@@ -540,31 +611,117 @@ def test_list_pipelinerun_names_raises_when_all_backends_fail():
         pass
 
 
-def test_list_pipelinerun_names_label_selector_applied_server_side():
+def test_get_object_404_debug_mentions_kubearchive_fallback(caplog):
+    # A live-backend 404 must say the search continues in KubeArchive,
+    # so users do not read it as "object does not exist".
     from plrtool.cluster import _KubeArchiveClient
 
-    cluster = object.__new__(Cluster)
-    cluster.dyn = FakeDynClient(
-        served_versions={"tekton.dev/v1"},
-        list_pages=[{"items": [{"metadata": {"name": "live-1"}}], "metadata": {}}],
+    dyn = FakeDynClient(
+        served_versions={"tekton.dev/v1", "tekton.dev/v1beta1"},
+        get_404_for={"tekton.dev/v1", "tekton.dev/v1beta1"},
     )
-    api = FakeKaApiClient(pages=[{"items": [{"metadata": {"name": "ka-1"}}], "metadata": {}}])
-    cluster.ka_dyn = _KubeArchiveClient(api)
-    assert cluster.list_pipelinerun_names("ns-1", label_selector="app=foo") == [
-        "live-1",
-        "ka-1",
-    ]
-    # live cluster: label_selector rides along as a query param
-    dyn_list_calls = [call for call in cluster.dyn.calls if call[0] == "list"]
-    assert dyn_list_calls[0][3] == {"limit": 100, "label_selector": "app=foo"}
-    # KubeArchive: labelSelector lands in the URL
-    assert "labelSelector=app%3Dfoo" in api.calls[0][0]
+    cluster = make_cluster(make_live(dyn), ArchiveBackend(_KubeArchiveClient(FakeKaApiClient())))
+    with caplog.at_level(logging.DEBUG, logger="plrtool"):
+        assert cluster.get_object("pipelinerun", "ns-1", "plr-1") is not None
+    cluster_line = next(
+        line for line in caplog.text.splitlines() if "cluster: pipelinerun ns-1/plr-1" in line
+    )
+    assert "not found" in cluster_line
+    assert "will try KubeArchive now" in cluster_line
+
+
+def test_get_object_raises_when_all_backends_fail():
+    from kubernetes.client.rest import ApiException
+
+    cluster = make_cluster(
+        FakeBackend("live", fail_with=ApiException(status=500, reason="boom")),
+        FakeBackend("kubearchive", fail_with=ApiException(status=500, reason="boom")),
+    )
+    try:
+        cluster.get_object("pipelinerun", "ns-1", "plr-1")
+        raise AssertionError("expected ClusterError")
+    except plrtool.ClusterError as exc:
+        assert "HTTP 500" in str(exc)
+
+
+# ---------------------------------------------------------------------------
+# LiveBackend logs (raw-body decoding)
+# ---------------------------------------------------------------------------
+
+
+class OkCore:
+    def read_namespaced_pod_log(self, name, namespace, container, _preload_content=True):
+        # real CoreV1Api signature: name (pod) first, namespace second.
+        return f"live-log:{namespace}/{name}/{container}"
+
+
+class BytesCore:
+    def read_namespaced_pod_log(self, name, namespace, container, _preload_content=True):
+        assert _preload_content is False  # deserialization must be bypassed
+        return types.SimpleNamespace(data=b"line1\nline2\n")
+
+
+class LazyCore:
+    def read_namespaced_pod_log(self, name, namespace, container, _preload_content=True):
+        resp = types.SimpleNamespace(status=200, data=None)
+
+        def read():
+            resp.data = b"lazy\nlog\n"
+            return resp.data
+
+        resp.read = read
+        return resp
+
+
+def test_live_get_logs_decodes_response_bytes():
+    live = make_live(FakeDynClient(served_versions=set()))
+    live.core = BytesCore()
+    assert live.get_logs("n", "p", "c") == "line1\nline2\n"
+
+
+def test_live_get_logs_payload_with_lazy_read():
+    """Response whose data is only filled by read() (kubernetes RESTResponse)."""
+    live = make_live(FakeDynClient(served_versions=set()))
+    live.core = LazyCore()
+    assert live.get_logs("n", "p", "c") == "lazy\nlog\n"
+
+
+def test_get_logs_prefers_first_backend():
+    cluster = make_cluster(
+        FakeBackend("live", logs={("n", "p", "c"): "live-log"}),
+        FakeBackend("kubearchive", logs={("n", "p", "c"): "ka-log"}),
+    )
+    assert cluster.get_logs("n", "p", "c") == "live-log"
+
+
+def test_get_logs_falls_back_to_kubearchive():
+    from kubernetes.client.rest import ApiException
+
+    cluster = make_cluster(
+        FakeBackend("cluster", fail_with=ApiException(status=404)),
+        FakeBackend("kubearchive", logs={("n", "p", "c"): "ka-log"}),
+    )
+    assert cluster.get_logs("n", "p", "c") == "ka-log"
+
+
+def test_get_logs_returns_none_when_all_backends_fail():
+    from kubernetes.client.rest import ApiException
+
+    cluster = make_cluster(
+        FakeBackend("cluster", fail_with=ApiException(status=404)),
+        FakeBackend("kubearchive", fail_with=ApiException(status=404)),
+    )
+    assert cluster.get_logs("n", "p", "c") is None
+
+
+# ---------------------------------------------------------------------------
+# Delete / wait (live backend only)
+# ---------------------------------------------------------------------------
 
 
 def test_delete_pipelinerun_requests_background_propagation():
     dyn = FakeDynClient(served_versions={"tekton.dev/v1"})
-    cluster = object.__new__(Cluster)
-    cluster.dyn = dyn
+    cluster = make_cluster(make_live(dyn))
     assert cluster.delete_pipelinerun("ns-1", "plr-1") is True
     assert [call[0] for call in dyn.calls] == ["discover", "delete"]
     assert dyn.calls[1][1:4] == ("tekton.dev/v1", "ns-1", "plr-1")
@@ -574,8 +731,7 @@ def test_delete_pipelinerun_requests_background_propagation():
 def test_delete_pipelinerun_404_is_success():
     # PLR already gone -> delete is a no-op success, not an error.
     dyn = FakeDynClient(served_versions={"tekton.dev/v1"}, delete_404_for={"tekton.dev/v1"})
-    cluster = object.__new__(Cluster)
-    cluster.dyn = dyn
+    cluster = make_cluster(make_live(dyn))
     assert cluster.delete_pipelinerun("ns-1", "plr-1") is True
 
 
@@ -585,8 +741,7 @@ def test_delete_pipelinerun_falls_through_api_versions():
         served_versions={"tekton.dev/v1", "tekton.dev/v1beta1"},
         delete_error_for={"tekton.dev/v1"},
     )
-    cluster = object.__new__(Cluster)
-    cluster.dyn = dyn
+    cluster = make_cluster(make_live(dyn))
     assert cluster.delete_pipelinerun("ns-1", "plr-1") is True
     versions = [call[1] for call in dyn.calls if call[0] == "delete"]
     assert versions == ["tekton.dev/v1", "tekton.dev/v1beta1"]
@@ -597,8 +752,7 @@ def test_delete_pipelinerun_all_fail_returns_false():
         served_versions={"tekton.dev/v1", "tekton.dev/v1beta1"},
         delete_error_for={"tekton.dev/v1", "tekton.dev/v1beta1"},
     )
-    cluster = object.__new__(Cluster)
-    cluster.dyn = dyn
+    cluster = make_cluster(make_live(dyn))
     assert cluster.delete_pipelinerun("ns-1", "plr-1") is False
 
 
@@ -607,15 +761,13 @@ def test_live_get_returns_none_on_404():
         served_versions={"tekton.dev/v1", "tekton.dev/v1beta1"},
         get_404_for={"tekton.dev/v1", "tekton.dev/v1beta1"},
     )
-    cluster = object.__new__(Cluster)
-    cluster.dyn = dyn
+    cluster = make_cluster(make_live(dyn))
     assert cluster._live_get("pipelinerun", "ns-1", "plr-1") is None
 
 
 def test_live_get_returns_object_when_present():
     dyn = FakeDynClient(served_versions={"tekton.dev/v1"})
-    cluster = object.__new__(Cluster)
-    cluster.dyn = dyn
+    cluster = make_cluster(make_live(dyn))
     obj = cluster._live_get("pipelinerun", "ns-1", "plr-1")
     assert obj is not None
     assert obj["metadata"]["name"] == "plr-1"
@@ -626,36 +778,11 @@ def test_wait_deleted_true_when_already_gone():
         served_versions={"tekton.dev/v1", "tekton.dev/v1beta1"},
         get_404_for={"tekton.dev/v1", "tekton.dev/v1beta1"},
     )
-    cluster = object.__new__(Cluster)
-    cluster.dyn = dyn
+    cluster = make_cluster(make_live(dyn))
     assert cluster.wait_deleted("ns-1", "plr-1", timeout=60) is True
 
 
 def test_wait_deleted_times_out_when_still_present():
     dyn = FakeDynClient(served_versions={"tekton.dev/v1", "tekton.dev/v1beta1"})
-    cluster = object.__new__(Cluster)
-    cluster.dyn = dyn
+    cluster = make_cluster(make_live(dyn))
     assert cluster.wait_deleted("ns-1", "plr-1", timeout=0.01) is False
-
-
-def test_get_object_404_debug_mentions_kubearchive_fallback(caplog):
-    # A live-cluster 404 must say the search continues in KubeArchive,
-    # so users do not read it as "object does not exist".
-    import logging
-
-    from plrtool.cluster import _KubeArchiveClient
-
-    dyn = FakeDynClient(
-        served_versions={"tekton.dev/v1", "tekton.dev/v1beta1"},
-        get_404_for={"tekton.dev/v1", "tekton.dev/v1beta1"},
-    )
-    cluster = object.__new__(Cluster)
-    cluster.dyn = dyn
-    cluster.ka_dyn = _KubeArchiveClient(FakeKaApiClient())
-    with caplog.at_level(logging.DEBUG, logger="plrtool"):
-        assert cluster.get_object("pipelinerun", "ns-1", "plr-1") is not None
-    cluster_line = [
-        line for line in caplog.text.splitlines() if "cluster: pipelinerun ns-1/plr-1" in line
-    ][0]
-    assert "not found" in cluster_line
-    assert "will try KubeArchive now" in cluster_line

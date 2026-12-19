@@ -33,3 +33,11 @@ rename modules.
 
 Uses the `/codebase-design` vocabulary: *module, interface, depth, seam,
 adapter, leverage, locality.*
+
+- **Backend** — the seam in `cluster.py` between `Cluster` and its collection
+  sources: `get_one` / `list_kind` / `get_logs` over one source. Two adapters:
+  `LiveBackend` (kubernetes DynamicClient; owns api-version probing and
+  limit/continue paging) and `ArchiveBackend` (KubeArchive; owns
+  creationTimestampAfter/Before filters and archive paging). `Cluster` only
+  orchestrates candidate order (live first, KubeArchive fallback) plus
+  union/partial-failure handling — no `isinstance` branches on clients.
