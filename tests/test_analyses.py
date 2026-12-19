@@ -8,6 +8,24 @@ from helpers import raw_plr, raw_pod, raw_taskrun
 
 import plrtool
 from plrtool import CacheStore, TimingOptions, run_errors, run_timing
+from plrtool.errors_report import (
+    PLR_CANCELLED,
+    PLR_COULDNT_GET_TASK,
+    PLR_FAILED,
+    PLR_NO_FAILED_TASKRUN,
+    PLR_PENDING,
+    PLR_STOPPED_MIDRUN,
+    PLR_TIMEOUT,
+    STEP_EC_ASSERT,
+    STEP_FAILED,
+    STEP_SKIPPED,
+    TR_CANCELLED,
+    TR_IMAGE_PULL_FAILED,
+    TR_OOMKILLED,
+    TR_POD_CREATION_FAILED,
+    build_failure_report,
+)
+from plrtool.records import PLRRecord, StepRecord, TaskRunRecord
 from plrtool.timing_report import PodScheduling, build_timing_report
 
 
@@ -794,6 +812,122 @@ def test_run_errors_histograms_and_classification(tmp_path):
     assert plrtool.collect_taskrun_conditions(store.taskruns.values()) == {
         "task": {("False", "TaskRunImagePullFailed", "image pull error"): 1}
     }
+
+
+def _failed_plr(name, reason="Failed", taskruns=(), skipped_stopping=0, msg=None):
+    """Build a failed PLRRecord with linked TaskRuns directly from records."""
+    rec = PLRRecord(
+        name=name,
+        succeeded_status="False",
+        succeeded_reason=reason,
+        succeeded_message=msg,
+        skipped_stopping=skipped_stopping,
+    )
+    rec.taskruns = list(taskruns)
+    return rec
+
+
+def _failed_tr(name, reason="Failed", msg=None, steps=()):
+    """Build a failed TaskRunRecord with step records attached."""
+    tr = TaskRunRecord(
+        name=name,
+        pipeline_task=name.split("-")[-1],
+        succeeded_status="False",
+        succeeded_reason=reason,
+        succeeded_message=msg,
+    )
+    tr.steps = list(steps)
+    return tr
+
+
+def _step(name, exit_code=1, reason="Error", message=None):
+    """Build a StepRecord with an explicit termination outcome."""
+    return StepRecord(name=name, exit_code=exit_code, reason=reason, message=message)
+
+
+def test_build_failure_report_skips_succeeded_plrs():
+    report = build_failure_report(
+        [PLRRecord(name="ok", succeeded_status="True", succeeded_reason="Succeeded")]
+    )
+    assert report.plrs == []
+
+
+def test_build_failure_report_plr_reason_categories():
+    """Reason-only categories carry no TaskRun investigation."""
+    report = build_failure_report(
+        [
+            _failed_plr("c", reason="Cancelled"),
+            _failed_plr("p", reason="PipelineRunPending"),
+            _failed_plr("g", reason="CouldntGetTask"),
+            _failed_plr("t", reason="PipelineRunTimeout"),
+        ]
+    )
+    assert [failure.category for failure in report.plrs] == [
+        PLR_CANCELLED,
+        PLR_PENDING,
+        PLR_COULDNT_GET_TASK,
+        PLR_TIMEOUT,
+    ]
+    assert all(failure.taskruns == [] for failure in report.plrs)
+
+
+def test_build_failure_report_taskrun_categories():
+    trs = [
+        _failed_tr("tr-image", reason="TaskRunImagePullFailed"),
+        _failed_tr("tr-pod", reason="PodCreationFailed"),
+        _failed_tr("tr-oom", msg="step exited with code 137: OOMKilled"),
+        _failed_tr("tr-cancel", reason="TaskRunCancelled"),
+        _failed_tr("tr-generic"),
+    ]
+    ok = TaskRunRecord(name="tr-ok", succeeded_status="True", succeeded_reason="Succeeded")
+    rec = _failed_plr("f", taskruns=trs + [ok])
+    report = build_failure_report([rec])
+    assert report.plrs[0].category == PLR_FAILED
+    assert [tr.category for tr in report.plrs[0].taskruns] == [
+        TR_IMAGE_PULL_FAILED,
+        TR_POD_CREATION_FAILED,
+        TR_OOMKILLED,
+        TR_CANCELLED,
+        "failed",
+    ]
+
+
+def test_build_failure_report_no_failed_taskrun_variants():
+    report = build_failure_report(
+        [
+            _failed_plr("s", taskruns=[], skipped_stopping=2),
+            _failed_plr("n", taskruns=[], skipped_stopping=0),
+        ]
+    )
+    assert [failure.category for failure in report.plrs] == [
+        PLR_STOPPED_MIDRUN,
+        PLR_NO_FAILED_TASKRUN,
+    ]
+    assert report.plrs[0].skipped_stopping == 2
+
+
+def test_build_failure_report_step_evidence():
+    """Steps with exit code 0/None are excluded; the rest get categories."""
+    tr = _failed_tr(
+        "tr-steps",
+        steps=[
+            _step("step-ok", exit_code=0),
+            _step("step-none", exit_code=None),
+            _step("step-skip", message="Skipping step because a previous step failed"),
+            _step(
+                "step-assert",
+                message="key TEST_OUTPUT result: FAILURE",
+            ),
+            _step("step-bad", message="boom"),
+        ],
+    )
+    report = build_failure_report([_failed_plr("f", taskruns=[tr])])
+    steps = report.plrs[0].taskruns[0].steps
+    assert [(step.name, step.category) for step in steps] == [
+        ("step-skip", STEP_SKIPPED),
+        ("step-assert", STEP_EC_ASSERT),
+        ("step-bad", STEP_FAILED),
+    ]
 
 
 def test_classify_canceled_and_oom(tmp_path, capsys):

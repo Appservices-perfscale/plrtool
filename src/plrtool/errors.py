@@ -3,13 +3,30 @@
 from __future__ import annotations
 
 import argparse
-import re
 from collections import Counter, defaultdict
 from collections.abc import Iterable
 from pathlib import Path
 
 from .cache import CacheStore
 from .constants import BLUE, RED, RESET, YELLOW
+from .errors_report import (
+    PLR_CANCELLED,
+    PLR_COULDNT_GET_TASK,
+    PLR_NO_FAILED_TASKRUN,
+    PLR_PENDING,
+    PLR_STOPPED_MIDRUN,
+    PLR_TIMEOUT,
+    STEP_EC_ASSERT,
+    STEP_SKIPPED,
+    TR_CANCELLED,
+    TR_IMAGE_PULL_FAILED,
+    TR_OOMKILLED,
+    TR_POD_CREATION_FAILED,
+    FailureReport,
+    PLRFailure,
+    TaskRunFailure,
+    build_failure_report,
+)
 from .labelfilter import parse_label_specs
 from .records import PLRRecord, PodRecord, TaskRunRecord
 from .ui import section
@@ -21,6 +38,7 @@ __all__ = [
     "collect_plr_conditions",
     "collect_pod_data",
     "collect_taskrun_conditions",
+    "print_failure_report",
     "run_errors",
 ]
 # ---------------------------------------------------------------------------
@@ -125,95 +143,90 @@ def _print_grouped_histograms(title: str, histograms_by_group: defaultdict) -> N
     print()
 
 
-def _report_failed_taskrun(tr: TaskRunRecord) -> None:
-    """Investigate one failed TaskRun (check-plr-errors.sh logic)."""
-    reason = tr.succeeded_reason
-    message = tr.succeeded_message or ""
-    if reason == "TaskRunImagePullFailed":
-        print(f" ⤷ {BLUE}TaskRun image pull failed: '{tr.pipeline_task}' ({tr.name}){RESET}")
-        print(f"   {message}")
+def _print_taskrun_failure(tr: TaskRunFailure) -> None:
+    """Render one classified TaskRun failure (thin renderer over the report)."""
+    label = f"'{tr.pipeline_task}' ({tr.name})"
+    if tr.category == TR_IMAGE_PULL_FAILED:
+        print(f" ⤷ {BLUE}TaskRun image pull failed: {label}{RESET}")
+        print(f"   {tr.message}")
         return
-    if reason == "PodCreationFailed":
-        print(f" ⤷ {BLUE}TaskRun pod creation failed: '{tr.pipeline_task}' ({tr.name}){RESET}")
-        print(f"   {message}")
+    if tr.category == TR_POD_CREATION_FAILED:
+        print(f" ⤷ {BLUE}TaskRun pod creation failed: {label}{RESET}")
+        print(f"   {tr.message}")
         return
-    if "OOMKilled" in message:
-        print(f" ⤷ {BLUE}TaskRun OOMKilled: '{tr.pipeline_task}' ({tr.name}){RESET}")
-        print(f"   {message}")
+    if tr.category == TR_OOMKILLED:
+        print(f" ⤷ {BLUE}TaskRun OOMKilled: {label}{RESET}")
+        print(f"   {tr.message}")
         return
-    if reason == "TaskRunCancelled":
-        print(f" ⤷ {BLUE}TaskRun cancelled: '{tr.pipeline_task}' ({tr.name}){RESET}")
-        print(f"   {message}")
+    if tr.category == TR_CANCELLED:
+        print(f" ⤷ {BLUE}TaskRun cancelled: {label}{RESET}")
+        print(f"   {tr.message}")
         return
-    print(f" ⤷ {RED}TaskRun failed: '{tr.pipeline_task}' ({tr.name}){RESET}")
-    print(f"   Reason: {tr.succeeded_reason}")
-    print(f"   Message: {message}")
+    print(f" ⤷ {RED}TaskRun failed: {label}{RESET}")
+    print(f"   Reason: {tr.reason}")
+    print(f"   Message: {tr.message}")
     for step in tr.steps:
-        if step.exit_code is None or step.exit_code == 0:
-            continue
-        step_message = step.message or ""
-        if "Skipping step because a previous step failed" in step_message:
+        if step.category == STEP_SKIPPED:
             print(f"      ⤷ {BLUE}Step skipped: {step.name} (prior step failed){RESET}")
             continue
-        if (
-            step.name == "step-assert"
-            and step.exit_code == 1
-            and re.search(r"key.*TEST_OUTPUT.*result.*FAILURE", step_message)
-        ):
+        if step.category == STEP_EC_ASSERT:
             print(f"      ⤷ {BLUE}Enterprise Contract assert failed: {step.name}{RESET}")
-            print(f"        {step_message[:500]}")
+            print(f"        {(step.message or '')[:500]}")
             print()
             continue
         print(
             f"      ⤷ {RED}Step failed: {step.name} (exit code: {step.exit_code}, "
             f"reason: {step.reason or 'unknown'}){RESET}"
         )
-        if step_message:
-            print(f"        Message: {step_message[:1000]}")
+        if step.message:
+            print(f"        Message: {step.message[:1000]}")
             print()
 
 
+def _print_plr_failure(failure: PLRFailure) -> None:
+    """Render one classified PLR failure (thin renderer over the report)."""
+    print()
+    print(f"{YELLOW}PipelineRun '{failure.name}'{RESET}")
+    print(f"Status: False | Reason: {failure.reason}{RESET}")
+    print(f"Message: {failure.message}{RESET}")
+    if failure.category == PLR_CANCELLED:
+        print(f"{BLUE}PipelineRun was cancelled.{RESET}")
+        return
+    if failure.category == PLR_PENDING:
+        print(f"{BLUE}PipelineRun was left pending (never started).{RESET}")
+        print("Likely kueue/scheduling issue.")
+        return
+    if failure.category == PLR_COULDNT_GET_TASK:
+        print(f"{BLUE}PipelineRun could not resolve a Task reference.{RESET}")
+        return
+    if failure.category == PLR_TIMEOUT:
+        print(f"{BLUE}PipelineRun timed out.{RESET}")
+        print("Check timing analysis to see which task was still running.")
+        return
+    print(f"{RED}PipelineRun failed ({failure.reason}). Checking TaskRuns...{RESET}")
+    for tr in failure.taskruns:
+        _print_taskrun_failure(tr)
+    if failure.category == PLR_STOPPED_MIDRUN:
+        print(
+            f" ⤷ {BLUE}PipelineRun was stopped mid-run (all TaskRuns succeeded, "
+            f"{failure.skipped_stopping} tasks skipped with 'PipelineRun was stopping'){RESET}"
+        )
+    elif failure.category == PLR_NO_FAILED_TASKRUN:
+        print(
+            f" ⤷ {YELLOW}No failed TaskRun found among childReferences "
+            f"despite PipelineRun reporting failure{RESET}"
+        )
+
+
+def print_failure_report(report: FailureReport) -> None:
+    """Print the failure report (thin renderer over structured records)."""
+    for failure in report.plrs:
+        _print_plr_failure(failure)
+
+
 def classify_failures(records: Iterable[PLRRecord]) -> None:
-    """Classify root cause of every failed PLR (check-plr-errors.sh logic)."""
-    failed = [rec for rec in records if rec.succeeded_status == "False"]
-    for rec in failed:
-        print()
-        print(f"{YELLOW}PipelineRun '{rec.name}'{RESET}")
-        print(f"Status: False | Reason: {rec.succeeded_reason}{RESET}")
-        print(f"Message: {rec.succeeded_message}{RESET}")
-        reason = rec.succeeded_reason
-        if reason == "Cancelled":
-            print(f"{BLUE}PipelineRun was cancelled.{RESET}")
-            continue
-        if reason == "PipelineRunPending":
-            print(f"{BLUE}PipelineRun was left pending (never started).{RESET}")
-            print("Likely kueue/scheduling issue.")
-            continue
-        if reason == "CouldntGetTask":
-            print(f"{BLUE}PipelineRun could not resolve a Task reference.{RESET}")
-            continue
-        if reason == "PipelineRunTimeout":
-            print(f"{BLUE}PipelineRun timed out.{RESET}")
-            print("Check timing analysis to see which task was still running.")
-            continue
-        print(f"{RED}PipelineRun failed ({reason}). Checking TaskRuns...{RESET}")
-        found_failed = False
-        for tr in rec.taskruns:
-            if tr.succeeded_status == "True":
-                continue
-            found_failed = True
-            _report_failed_taskrun(tr)
-        if not found_failed:
-            if rec.skipped_stopping > 0:
-                print(
-                    f" ⤷ {BLUE}PipelineRun was stopped mid-run (all TaskRuns succeeded, "
-                    f"{rec.skipped_stopping} tasks skipped with 'PipelineRun was stopping'){RESET}"
-                )
-            else:
-                print(
-                    f" ⤷ {YELLOW}No failed TaskRun found among childReferences "
-                    f"despite PipelineRun reporting failure{RESET}"
-                )
+    """Classify root cause of every failed PLR and print the report."""
+    print_failure_report(build_failure_report(records))
 
 
 def run_errors(store: CacheStore) -> int:
