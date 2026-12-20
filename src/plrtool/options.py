@@ -13,7 +13,7 @@ from .constants import (
     RETRY_SLEEP,
 )
 
-__all__ = ["DeleteOptions", "DownloadOptions", "TimingOptions", "WaitOptions"]
+__all__ = ["DeleteOptions", "DownloadOptions", "ErrorsOptions", "TimingOptions", "WaitOptions"]
 # ---------------------------------------------------------------------------
 # 2. Options dataclasses (thinnest possible arg plumbing: CLI -> logic)
 # ---------------------------------------------------------------------------
@@ -51,6 +51,13 @@ class WaitOptions:
     concurrency: int = DEFAULT_CONCURRENCY
     timeout: float = 0.0
     dump_completed: bool = False
+
+
+@dataclass(frozen=True)
+class ErrorsOptions:
+    """Options for the errors subcommand."""
+
+    details: bool = False
 
 
 @dataclass(frozen=True)

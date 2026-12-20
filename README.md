@@ -30,6 +30,7 @@ uv run plrtool delete   --csv targets.csv --timeout 1m
 uv run plrtool timing   --cache DIR --label 'pipelines.appstudio.openshift.io/type=build' --gantt-chart chart.png --summary stats.json
 uv run plrtool timing   --cache DIR --created-at-histogram created.png --started-at-histogram starts.png --completed-at-histogram completed.png --duration-histogram durations.png --histogram-buckets 50
 uv run plrtool errors   --cache DIR
+uv run plrtool errors   --cache DIR --details
 uv run plrtool errors   --cache DIR --label 'pipelines.appstudio.openshift.io/type=managed'
 uv run plrtool count   --cache DIR --outcome succeeded
 uv run plrtool count   --namespace NS --selector 'app=load-test' --outcome succeeded

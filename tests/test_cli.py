@@ -137,6 +137,15 @@ def test_cmd_errors_label_filter(tmp_path, capsys):
     assert "1  False | Failed" in capsys.readouterr().out
 
 
+def test_cmd_errors_details_flag(tmp_path, capsys):
+    store = CacheStore(tmp_path)
+    store.add_plr(raw_plr("bad-1", status="False", reason="Failed", msg="boom"))
+    assert cmd_errors(parse_cli(["errors", "--cache", str(tmp_path)])) == 0
+    assert "PipelineRun 'bad-1'" not in capsys.readouterr().out
+    assert cmd_errors(parse_cli(["errors", "--cache", str(tmp_path), "--details"])) == 0
+    assert "PipelineRun 'bad-1'" in capsys.readouterr().out
+
+
 def test_cli_expect_count_flag_defaults():
     # selector-based subcommands expose the flag; default 0 = first match wins
     assert parse_cli(["wait", "--namespace", "n", "--plr", "p"]).expect_count == 0

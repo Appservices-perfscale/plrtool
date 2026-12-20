@@ -28,6 +28,7 @@ from .errors_report import (
     build_failure_report,
 )
 from .labelfilter import parse_label_specs
+from .options import ErrorsOptions
 from .records import PLRRecord, PodRecord, TaskRunRecord
 from .ui import section
 from .utils import MISSING, normalize_message
@@ -108,7 +109,7 @@ def collect_pod_data(
 
 def _print_histogram(title: str, histogram: Counter) -> None:
     """Print a single histogram sorted by count, most frequent first."""
-    section(title, len(histogram))
+    print(f"{title} ({len(histogram)})")
     if not histogram:
         print("  (no data)")
         print()
@@ -129,7 +130,7 @@ def _print_grouped_histograms(title: str, histograms_by_group: defaultdict) -> N
         for group, histogram in histograms_by_group.items()
         for key, count in histogram.items()
     ]
-    section(title, len(rows))
+    print(f"{title} ({len(rows)})")
     if not rows:
         print("  (no data)")
         print()
@@ -229,25 +230,35 @@ def classify_failures(records: Iterable[PLRRecord]) -> None:
     print_failure_report(build_failure_report(records))
 
 
-def run_errors(store: CacheStore) -> int:
+def run_errors(store: CacheStore, options: ErrorsOptions) -> int:
     """Errors analysis over the cache (cache only, no cluster)."""
+    plrs = list(store.plrs.values())
+    passed = sum(1 for rec in plrs if rec.succeeded_status == "True")
+    failed = sum(1 for rec in plrs if rec.succeeded_status == "False")
+    unfinished = len(plrs) - passed - failed
+    section(
+        "Summary",
+        f"{passed} passed, {failed} failed, {unfinished} unfinished PipelineRuns",
+    )
+
     plr_histogram = collect_plr_conditions(store.plrs.values())
     _print_histogram("PipelineRun conditions", plr_histogram)
 
     taskrun_histograms = collect_taskrun_conditions(store.taskruns.values())
-    _print_grouped_histograms("TaskRun conditions (per task)", taskrun_histograms)
+    _print_grouped_histograms("TaskRun conditions per task", taskrun_histograms)
 
     phases, terminated, waiting, false_conditions = collect_pod_data(store.pods.values())
     _print_histogram("Pod phases", phases)
-    _print_grouped_histograms("Container terminated reasons (per container)", terminated)
-    _print_grouped_histograms("Container waiting reasons (per container)", waiting)
-    _print_histogram("Pod condition failures (status=False)", false_conditions)
+    _print_grouped_histograms("Container terminated reasons per container", terminated)
+    _print_grouped_histograms("Container waiting reasons per container", waiting)
+    _print_histogram("Pod condition failures, status=False", false_conditions)
 
-    classify_failures(store.plrs.values())
+    if options.details:
+        print_failure_report(build_failure_report(store.plrs.values()))
     return 0
 
 
 def cmd_errors(args: argparse.Namespace) -> int:
     """CLI entry for 'errors'."""
     store = CacheStore(Path(args.cache)).load(labels=parse_label_specs(args.label))
-    return run_errors(store)
+    return run_errors(store, ErrorsOptions(details=args.details))

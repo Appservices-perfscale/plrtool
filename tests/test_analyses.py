@@ -7,7 +7,7 @@ from datetime import UTC
 from helpers import raw_plr, raw_pod, raw_taskrun
 
 import plrtool
-from plrtool import CacheStore, TimingOptions, run_errors, run_timing
+from plrtool import CacheStore, ErrorsOptions, TimingOptions, run_errors, run_timing
 from plrtool.errors_report import (
     PLR_CANCELLED,
     PLR_COULDNT_GET_TASK,
@@ -771,19 +771,23 @@ def test_run_timing_concurrency_over_time(tmp_path, monkeypatch):
     assert captured["x1"] == end
 
 
-def test_run_errors_section_headers_with_counts(tmp_path, capsys):
+def test_run_errors_summary_header_and_block_labels(tmp_path, capsys):
     store = CacheStore(tmp_path)
     store.add_plr(raw_plr("bad-1", status="False", reason="Failed"))
     store.add_plr(raw_plr("ok-1"))
     store.add_pod(raw_pod("pod-1", phase="Failed"))
     store.add_pod(raw_pod("pod-2", phase="Succeeded"))
-    run_errors(store)
+    run_errors(store, ErrorsOptions())
     out = capsys.readouterr().out
-    # Section titles carry per-section row counts, matching the timing summary.
-    assert "=== PipelineRun conditions (1) ===" in out
-    assert "=== TaskRun conditions (per task) (0) ===" in out
-    assert "=== Pod phases (2) ===" in out
-    assert "=== Pod condition failures (status=False) (0) ===" in out
+    # One summary header carries the passed/failed/unfinished counts.
+    assert "=== Summary (1 passed, 1 failed, 0 unfinished PipelineRuns) ===" in out
+    # Histogram blocks are plain label lines with row counts, not headings.
+    assert "PipelineRun conditions (1)" in out
+    assert "TaskRun conditions per task (0)" in out
+    assert "Pod phases (2)" in out
+    assert "Pod condition failures, status=False (0)" in out
+    assert "=== PipelineRun conditions" not in out
+    assert "=== Pod phases" not in out
 
 
 def test_run_errors_histograms_and_classification(tmp_path):
@@ -804,7 +808,7 @@ def test_run_errors_histograms_and_classification(tmp_path):
         )
     )
     store.add_pod(raw_pod("pod-1", phase="Failed"))
-    assert run_errors(store) == 0
+    assert run_errors(store, ErrorsOptions()) == 0
     # Successful PLR/TR do not appear in the failure histograms.
     assert plrtool.collect_plr_conditions(store.plrs.values()) == {
         ("False", "Failed", "failed in load-test-..."): 1
@@ -812,6 +816,41 @@ def test_run_errors_histograms_and_classification(tmp_path):
     assert plrtool.collect_taskrun_conditions(store.taskruns.values()) == {
         "task": {("False", "TaskRunImagePullFailed", "image pull error"): 1}
     }
+
+
+def test_run_errors_details_gates_failure_report(tmp_path, capsys):
+    store = CacheStore(tmp_path)
+    store.add_plr(
+        raw_plr(
+            "bad-1",
+            status="False",
+            reason="Failed",
+            refs=["bad-1-task"],
+            msg="failed in load-test-123-pod",
+        )
+    )
+    store.add_taskrun(
+        raw_taskrun("bad-1-task", status="False", reason="TaskRunImagePullFailed", msg="boom")
+    )
+    store.load()
+    run_errors(store, ErrorsOptions())
+    out = capsys.readouterr().out
+    # Default: summary only, no per-PLR failure blocks.
+    assert "PipelineRun 'bad-1'" not in out
+    run_errors(store, ErrorsOptions(details=True))
+    out = capsys.readouterr().out
+    assert "PipelineRun 'bad-1'" in out
+    assert "TaskRun image pull failed" in out
+
+
+def test_run_errors_summary_counts_unfinished(tmp_path, capsys):
+    store = CacheStore(tmp_path)
+    store.add_plr(raw_plr("ok-1"))
+    store.add_plr(raw_plr("run-1", status=None, reason=None))
+    run_errors(store, ErrorsOptions())
+    out = capsys.readouterr().out
+    # Unfinished PLRs (no Succeeded status) are counted in the summary header.
+    assert "=== Summary (1 passed, 0 failed, 1 unfinished PipelineRuns) ===" in out
 
 
 def _failed_plr(name, reason="Failed", taskruns=(), skipped_stopping=0, msg=None):

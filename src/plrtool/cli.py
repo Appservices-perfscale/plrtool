@@ -259,6 +259,9 @@ def build_arg_parser() -> argparse.ArgumentParser:
     )
     add_cache_arg(errors)
     add_label_filter_arg(errors)
+    errors.add_argument(
+        "--details", action="store_true", help="print per-PipelineRun failure detail lines"
+    )
 
     count = subparsers.add_parser(
         "count",

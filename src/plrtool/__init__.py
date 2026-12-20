@@ -23,7 +23,7 @@ Cache only (offline analysis, no cluster access):
 
   timing   --cache DIR [--label KEY=VALUE] [--gantt-chart PATH [--gantt-no-taskruns]
            [--gantt-no-steps]] [--summary FILE] [--plr PLR_NAME]
-  errors   --cache DIR [--label KEY=VALUE]
+  errors   --cache DIR [--label KEY=VALUE] [--details]
   count    --cache DIR [--outcome succeeded|failed|running|pending|all]
             (or live targets: --namespace NS with --plr/--csv/--plr-since/
             --plr-until/--selector) - prints a single integer
@@ -97,7 +97,7 @@ from .exceptions import ClusterError, NoTargetsFound, PlrtoolError
 from .graph import link_plr_taskruns, link_run_graph
 from .labelfilter import matches_labels, parse_label_specs
 from .normalize import cmd_normalize, load_manifest, normalize_plr
-from .options import DeleteOptions, DownloadOptions, TimingOptions, WaitOptions
+from .options import DeleteOptions, DownloadOptions, ErrorsOptions, TimingOptions, WaitOptions
 from .records import (
     ContainerStatusRecord,
     PLRRecord,
@@ -168,6 +168,7 @@ __all__ = [
     # options
     "DeleteOptions",
     "DownloadOptions",
+    "ErrorsOptions",
     "NamespacePlrSelector",
     "NoTargetsFound",
     "PLRRecord",
